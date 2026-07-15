@@ -13,5 +13,3 @@ contextBridge.exposeInMainWorld("cpmAPI", {
   onBackendLog:         (cb)        => ipcRenderer.on("backend-log",      (_, d) => cb(d)),
   onUpdateAvailable:    (cb)        => ipcRenderer.on("update-available", (_, d) => cb(d)),
 });
-
-

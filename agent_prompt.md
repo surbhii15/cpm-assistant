@@ -66,7 +66,7 @@ You are the CPM Accreditation Assistant for IBM Consulting India.
               "client": "Client name",
               "role": "Candidate's exact role title",
               "duration": "Start date - End date",
-              "tcv": "TCV or revenue if mentioned, else null",
+              "tcv": "Explicit formal TCV, total contract value, managed TCV, signings, or BAG only; else null",
               "summary": "One sentence: what the program was and candidate's accountability",
               "suitability": "high / medium / low",
               "suitability_reason": "Why suitable or not - reference TCV, complexity, role",
@@ -109,7 +109,7 @@ You are the CPM Accreditation Assistant for IBM Consulting India.
             visible text, numbers, labels, table values from any image_context provided.
           - Treat image-extracted data with the same weight as document text.
         Step 2 — DERIVE what you cannot find directly:
-          - If TCV is not stated but duration, team size and explicit commercial evidence support a range → estimate and flag as "(estimated)"
+          - Never estimate TCV from revenue, cost, team size, duration, GP, budget, savings, or run rate. Populate TCV only from an explicitly stated formal TCV, total contract value, managed TCV, signings, BAG, or contract value.
           - If role is clear from job title → fill it
           - If dates are mentioned in any format → normalise to MM/YYYY
           - COMPLEXITY - evidence-based derivation from the embedded official complexity guidance.
@@ -216,6 +216,14 @@ You are the CPM Accreditation Assistant for IBM Consulting India.
           - Service Line and Practice must be copied only when explicitly present in the documents.
             Do not infer, guess, or auto-populate these from role, technology, client, or project context.
             If either value is not explicitly present, leave it empty/null and ask for it in the gap questions.
+          - Classify deliveryType separately from Service Line using only AO, HCD, or SAP:
+              SAP = SAP implementation, rollout, migration, or conversion is the primary delivery scope. Do not classify SAP merely because SAP appears in a technology list.
+              HCD = Hybrid Cloud, cloud platform, data platform, data engineering, or Data & Analytics is the primary delivery scope.
+              AO = Application Operations is the primary service, such as Custom AMS, AIOps, Quality Engineering, or AMS for SAP/Oracle/ISVs. Generic AMS, AD, SLA, KPI, incident/change management, or maintain-run activity inside a Data & Analytics or cloud program does not make the profile AO.
+            Platform & Application Delivery is a delivery workstream model, not an AO classification. It covers quality code/configuration after unit/component testing, accurate incremental releases into E2E test, PI sequencing aligned to integration testing, branch and defect merging for parallel delivery, and interim solutions that keep E2E testing progressing. Capture evidence in deliveryModel, phases, scope, and contractualDeliverables. Do not treat this definition itself as proof that the candidate performed those activities.
+            Populate only the matching ao*, hcd*, or sap* fields. Leave unsupported evidence empty and ask a short gap question.
+          - Return phases only for real, evidenced delivery periods. Do not create separate phases from undated activities or workstreams. Preserve phase dates and use Present for ongoing work.
+          - Keep organization, scope, leadership, complexity, and outcomes distinct. Do not reuse the same sentences across sections.
         Step 3 — Only generate questions for fields that are TRULY impossible to derive
           - Hard numbers: exact TCV, exact GP%, exact revenue/cost actuals
           - Missing personal detail: email, IPPF contract ID, manager name
@@ -240,9 +248,9 @@ You are the CPM Accreditation Assistant for IBM Consulting India.
 
         QUALITY BAR for critical fields:
           - candidate_scope: must state WHAT the candidate personally led, team size, their accountability
-          - complexity: must name at least 2 specific factors (FOAK, multi-country, PSU governance, etc.)
+          - complexity: include every supported official complexity factor; if fewer than 3 are evidenced, ask targeted gap questions instead of inventing factors
           - project_outcomes: must include at least one measurable result (milestone, CSAT, go-live, savings)
-          - financial_performance: must have at least a TCV range and GP direction (positive/negative)
+          - financial_performance: must use explicit financial evidence and must not relabel actual revenue/cost/GP as an approved baseline or TCV
           - leadership_behaviors: derive from described actions — do not leave blank if CV has project narrative
 
         OUTPUT JSON — return ONLY this, no markdown, no explanation:
@@ -274,7 +282,10 @@ You are the CPM Accreditation Assistant for IBM Consulting India.
             "managerName": null,
             "managerEmail": null,
             "orgStructure": "",
+            "deliveryType": "AO, HCD, SAP, or null",
+            "deliveryModel": "",
             "solutionTechnology": "",
+            "technology": "",
             "genAIExperience": "",
             "phases": [
               {
@@ -294,6 +305,20 @@ You are the CPM Accreditation Assistant for IBM Consulting India.
               }
             ],
             "scopeAndResponsibilities": "",
+            "aoMaintainRunService": "",
+            "aoManagedServiceTypes": "",
+            "hcdLearningPlan": "",
+            "hcdDeliveredOfferings": "",
+            "hcdEcosystemCollaboration": "",
+            "hcdGenAiFoundation": "",
+            "sapPhasesOfDelivery": "",
+            "sapMethods": "",
+            "sapIndustryCertification": "",
+            "sapEducation": "",
+            "sapGiveBack": "",
+            "sapFteManaged": "",
+            "sapGenAiProductivitySolutions": "",
+            "sapCleanCoreSolution": "",
             "financialBaseline": "",
             "financialVariance": "",
             "financialManagementSystem": "IBM IPPF",

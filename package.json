@@ -5,6 +5,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "smoke:electron": "CPM_ELECTRON_SMOKE=1 electron .",
     "build": "electron-builder",
     "clean": "rm -rf dist",
     "prebuild": "rm -rf dist",
