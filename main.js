@@ -1,16 +1,19 @@
 const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron");
 const path  = require("path");
 const fs    = require("fs");
+const os    = require("os");
 const fetch = require("node-fetch");
 
 // Redirect Electron's userData to a local (non-cloud) path so Chromium's
 // disk/GPU caches don't hit cloud storage access restrictions.
 if (!app.isPackaged) {
-  const localCache = path.join(process.env.HOME || process.env.TMPDIR, ".CPMAssistant-dev");
+  const localCache = path.join(process.env.HOME || process.env.TMPDIR || os.homedir(), ".CPMAssistant-dev");
   app.setPath("userData", localCache);
 }
 const processFiles     = require("./services/fileProcessing");
 const { fillTemplate } = require("./services/templateFiller");
+const { validateExportData } = require("./services/exportValidator");
+const { normalizeAgentResult, parseAgentJson } = require("./services/agentResponseNormalizer");
 
 const LANGFLOW_URL =
   "https://langflow.servicesessentials.ibm.com/api/v1/run/1b54bdbc-fe2e-48b1-9f54-90391ecd5482";
@@ -25,7 +28,7 @@ const TIMEOUT_DETECT   =  90_000;   // 90s — detect_projects (cross-doc scan)
 const TIMEOUT_ANALYZE  = 300_000;   // 300s — agent took ~161s on a real run
 const TIMEOUT_COMPLETE = 300_000;   // 300s — complete can be equally heavy
 
-const EXPECTED_TOKENS   = 149;
+const EXPECTED_TOKENS   = 154;
 
 // ── Config helpers ────────────────────────────────────────────────────────────
 function getConfigPath() { return path.join(app.getPath("userData"), "cpm-config.json"); }
@@ -41,6 +44,7 @@ function saveConfig(patch) {
 
 
 let mainWindow;
+const ELECTRON_SMOKE = process.env.CPM_ELECTRON_SMOKE === "1";
 
 function log(level, msg) {
   const ts = new Date().toISOString().slice(11, 23);
@@ -53,6 +57,7 @@ function log(level, msg) {
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280, height: 860, minWidth: 1024, minHeight: 700,
+    show: !ELECTRON_SMOKE,
     backgroundColor: "#ffffff",
     titleBarStyle: "hiddenInset",
     webPreferences: {
@@ -69,6 +74,26 @@ app.whenReady().then(() => {
   mainWindow.webContents.on("did-finish-load", () => {
     const downloadUrl = process.platform === "darwin" ? BOX_URL_MAC : BOX_URL_WINDOWS;
     mainWindow.webContents.send("update-available", { url: downloadUrl });
+    if (ELECTRON_SMOKE) {
+      mainWindow.webContents.executeJavaScript(`({
+        title: document.title,
+        hasCpmAPI: !!window.cpmAPI,
+        checklistItems: document.querySelectorAll('.welcome-docs-grid li').length,
+        hasStableGapKeys: typeof getPromptValue === 'function',
+        hasReviewRenderer: typeof renderReview === 'function',
+        structuredLeadership: canonicalLeadership({ Negotiation: {
+          situation: 'Scope changed', action: 'I negotiated priorities', result: 'Plan approved'
+        }}).negotiation?.includes('Action: I negotiated priorities') === true
+      })`).then(report => {
+        const passed = report.hasCpmAPI && report.checklistItems === 8
+          && report.hasStableGapKeys && report.hasReviewRenderer && report.structuredLeadership;
+        console.log(`ELECTRON_SMOKE_${passed ? "OK" : "FAIL"} ${JSON.stringify(report)}`);
+        app.exit(passed ? 0 : 1);
+      }).catch(error => {
+        console.error(`ELECTRON_SMOKE_FAIL ${error.message}`);
+        app.exit(1);
+      });
+    }
   });
 });
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
@@ -142,7 +167,7 @@ ipcMain.handle("agent-detect-projects", async (event, { labeledText, extractedTe
           "client": "Client name",
           "role": "Candidate\'s exact role title",
           "duration": "Start date - End date",
-          "tcv": "TCV or revenue if mentioned, else null",
+          "tcv": "Explicit formal TCV, total contract value, managed TCV, signings, or BAG only; else null",
           "summary": "One sentence: what the program was and candidate\'s accountability",
           "suitability": "high / medium / low",
           "suitability_reason": "Why suitable or not - reference TCV, complexity, role",
@@ -206,6 +231,10 @@ If a document mentions the same client but outside the selected project or outsi
       "Generate follow-up questions only for facts you could not derive from the selected project's documents. " +
       "Do not ask generic repeat questions. If the documents already answer something, even partially, fill it instead of asking. " +
       "For serviceLine and practice, copy only values explicitly present in the documents; otherwise leave them empty and ask in the gap questions. " +
+      "For FTE fields, place a number in fteOnshore, fteOffshore, or fteContract only when that exact split is explicitly labeled in the evidence. Never reinterpret an unlabeled team, bundle, or portfolio count as contract FTEs. " +
+      "Set deliveryType to AO, HCD, or SAP only. Use SAP only when SAP implementation, rollout, migration, or conversion is the primary delivery scope; do not use SAP because it is merely one technology. Use HCD for primary Hybrid Cloud, cloud platform, data platform, data engineering, or Data & Analytics delivery. Use AO only when Application Operations is the primary service, such as Custom AMS, AIOps, or Quality Engineering. Generic AMS, AD, SLA, KPI, incident/change management, or maintain-run activity inside a Data & Analytics or cloud program does not make the profile AO. Populate only the matching ao*, hcd*, or sap* evidence fields. " +
+      "Treat Platform & Application Delivery as a delivery workstream model for quality code/configuration, unit/component testing, incremental releases into E2E test, PI-to-integration-test sequencing, parallel branch/defect merging, and interim solutions that keep testing progressing. Capture such evidence in deliveryModel, phases, scope, and contractual deliverables. Platform & Application Delivery does not by itself mean Application Operations or AO. " +
+      "Return phases only for real, evidenced delivery periods. Each phase must use name, fromDate, toDate, duration, description, deliveryModel, solution, technology, commercialContractDetails, and genAIExperience where supported. Do not turn an undated activity list into extra phases. " +
       "If a value is not found, return null or an empty field value — never write placeholders like Unknown, Not stated, Not provided, or Not found. " +
       "Return compact valid JSON only. Keep every string concise, avoid long paragraphs, and cap the total response to roughly 12,000 characters. " +
       "Summarize leadership, outcomes, org structure, and financial narratives briefly rather than exhaustively.",
@@ -247,7 +276,10 @@ ipcMain.handle("agent-complete", async (event, { filledFields, answers, apiKey }
       "Merge answers into filled_fields. Enhance all content to professional CPM submission " +
       "quality using IBM CPM language. Map complexity only to the embedded official complexity category names and include only factors supported by evidence. " +
       "Use evidence internally, but write candidate-facing complexity prose without meta references to documents or source evidence. " +
-      "Write leadership behaviors as structured examples using the embedded Behaviours.pdf guidance; map each example to the correct behaviour and include what I did plus value/result/impact. Do not invent unsupported facts. Write all candidate narratives in first person voice using I. Return complete JSON.",
+      "Write leadership behaviors as structured examples using the embedded Behaviours.pdf guidance; map each example to the correct behaviour and include what I did plus value/result/impact. " +
+      "Preserve all confirmed FTE fields exactly and never convert an unlabeled bundle or team count into an onshore, offshore, or contract split. " +
+      "Preserve deliveryType and all applicable AO, HCD, or SAP evidence fields. Keep phase dates and phase detail fields structured. Do not repeat the same sentences across organization, scope, leadership, outcomes, and complexity sections; tailor each section to its purpose. " +
+      "Do not invent unsupported facts. Write all candidate narratives in first person voice using I. Return complete JSON.",
   };
   try {
     const t0 = Date.now();
@@ -291,6 +323,11 @@ ipcMain.handle("agent-autofill", async (event, { filledFields, currentAnswers, e
 ipcMain.handle("generate-document", async (event, { fieldData }) => {
   log("info", `Generating DOCX — ${fieldData.candidateName || "unknown"}`);
   try {
+    const validation = validateExportData(fieldData);
+    if (validation.errors.length) {
+      return { success: false, error: `Please correct these conflicting values before export: ${validation.errors.join(" ")}` };
+    }
+    fieldData = validation.data;
     // When packaged, templates/ lives in extraResources (outside app.asar).
     // adm-zip cannot read files from inside an .asar archive, so we must use
     // process.resourcesPath when running as a built app.
@@ -315,7 +352,7 @@ ipcMain.handle("generate-document", async (event, { fieldData }) => {
     if (save.canceled) return { success: false, error: "Cancelled" };
     await fillTemplate(fieldData, templatePath, save.filePath);
     log("info", `DOCX saved: ${save.filePath}`);
-    return { success: true, filePath: save.filePath };
+    return { success: true, filePath: save.filePath, warnings: validation.warnings };
   } catch (err) {
     log("error", `DOCX failed: ${err.message}`);
     return { success: false, error: err.message };
@@ -417,6 +454,8 @@ function sanitizeAgentPayload(value) {
 
 // ── Langflow caller (with retry) ──────────────────────────────────────────────
 async function callLangflow(inputPayload, apiKey, timeoutMs, { attempt = 1, maxRetries = 3 } = {}) {
+  const suppliedKey = ["electron-configured", "server-configured"].includes(apiKey) ? "" : apiKey;
+  const effectiveApiKey = suppliedKey || loadConfig().apiKey || process.env.LANGFLOW_API_KEY || LANGFLOW_API_KEY;
   const sessionId  = `cpm-${Date.now()}-${Math.random().toString(36).slice(2,7)}`;
   const controller = new AbortController();
   const timer      = setTimeout(() => {
@@ -432,7 +471,7 @@ async function callLangflow(inputPayload, apiKey, timeoutMs, { attempt = 1, maxR
     res = await fetch(LANGFLOW_URL, {
       method:  "POST",
       signal:  controller.signal,
-      headers: { "Content-Type": "application/json", "x-api-key": apiKey },
+      headers: { "Content-Type": "application/json", "x-api-key": effectiveApiKey },
       body:    JSON.stringify({
         output_type: "chat",
         input_type:  "chat",
@@ -549,7 +588,7 @@ async function callLangflow(inputPayload, apiKey, timeoutMs, { attempt = 1, maxR
 
   // Parse JSON
   try {
-    const parsed = sanitizeAgentPayload(JSON.parse(clean));
+    const parsed = normalizeAgentResult(sanitizeAgentPayload(parseAgentJson(clean, inputPayload.mode)));
     log("info", `  OK JSON parsed — mode: ${parsed.mode || "unknown"}`);
     return parsed;
   } catch {
@@ -574,7 +613,11 @@ const ALL_FIELDS = [
   "tcvTotal","tcvManaged","startDate","endDate",
   "fteTotal","fteOnshore","fteOffshore","fteContract",
   "managerName","managerEmail","orgStructure",
-  "phases","scopeAndResponsibilities",
+  "phases","scopeAndResponsibilities","endToEndResponsibility","deliveryModel","solutionTechnology","technology","genAIExperience",
+  "deliveryType","aoMaintainRunService","aoManagedServiceTypes",
+  "hcdLearningPlan","hcdDeliveredOfferings","hcdEcosystemCollaboration","hcdGenAiFoundation",
+  "sapPhasesOfDelivery","sapMethods","sapIndustryCertification","sapEducation","sapGiveBack",
+  "sapFteManaged","sapGenAiProductivitySolutions","sapCleanCoreSolution",
   "financialBaseline","financialVariance","financialManagementSystem",
   "revenueActual","costActual","gpActual","gpPercent",
   "varianceReason","varianceManagement","commercialConstruct","riskReward",
@@ -586,4 +629,3 @@ const CRITICAL_FIELDS = [
   "candidate_scope","project_scope","complexity_factors",
   "project_outcomes","financial_performance","leadership_behaviors",
 ];
-

@@ -330,6 +330,60 @@ body {
   color: var(--cds-text-secondary);
   max-width: 900px;
 }
+.welcome-docs {
+  margin-top: var(--s4);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--cds-border-subtle-01);
+}
+.welcome-docs-title {
+  margin-bottom: var(--s3);
+  color: var(--cds-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+.welcome-docs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s2) var(--s6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.welcome-docs-grid li {
+  position: relative;
+  padding-left: 20px;
+  color: var(--cds-text-secondary);
+  font-size: 13px;
+  line-height: 18px;
+}
+.welcome-docs-grid li::before {
+  content: "\2713";
+  position: absolute;
+  left: 0;
+  color: var(--cds-support-success);
+  font-weight: 600;
+}
+@media (max-width: 760px) {
+  .welcome-docs-grid { grid-template-columns: 1fr; }
+  .ibm-header { padding: 0; }
+  .ibm-header-name { min-width: 0; padding: 0 var(--s3); }
+  .ibm-header-divider { margin: 0 var(--s2); }
+  .ibm-header-product-sub { display: none; }
+  .ibm-header-right { padding-right: var(--s2); }
+  .conn-tag { padding: 3px var(--s2); }
+  #connText { display: none; }
+  .side-nav { width: 56px; }
+  .side-nav-header,
+  .nav-item > div,
+  .log-panel,
+  .side-nav-footer { display: none; }
+  .nav-item { justify-content: center; padding: 12px 0; }
+  .page-header { padding: var(--s5) var(--s4); }
+  .page-body { padding: var(--s4); }
+  .page-title { font-size: 24px; line-height: 30px; }
+  .welcome-panel { padding: var(--s4); }
+  .upload-tile { padding: var(--s6) var(--s4); }
+}
 .welcome-link {
   color: var(--cds-interactive);
   text-decoration: none;
@@ -995,13 +1049,11 @@ body {
   <!-- Page 0: Upload -->
   <div class="page active" id="page0">
     <div class="page-header">
-      <div class="page-title">Upload Your Documents</div>
-      <div class="page-sub">Add your CV, project reports, case studies and presentations. The AI will scan all documents, identify every eligible project, and let you choose which to build your CPM profile around.</div>
+      <div class="page-title">Welcome to CPM Agent</div>
     </div>
     <div class="page-body">
       <div id="restoredSessionBanner" style="display:none;align-items:flex-start;gap:10px;padding:12px 16px;background:var(--cds-support-success-bg);border-left:3px solid var(--cds-support-success);margin-bottom:var(--s4);font-size:13px;"></div>
       <div class="welcome-panel">
-        <div class="welcome-title">Welcome to CPM Agent</div>
         <div class="welcome-copy">
           CPM Agent helps you prepare an IBM CPM profile by reading your supporting documents,
           identifying eligible programs, highlighting gaps, and drafting profile content for review.
@@ -1009,8 +1061,18 @@ body {
           For CPM accreditation guidance, visit the
           <a class="welcome-link" href="https://w3.ibm.com/w3publisher/cpm-portal/accreditation/" onclick="if(window.cpmAPI?.openReleasePage){window.cpmAPI.openReleasePage(this.href);return false;}">CPM W3 portal</a>.
         </div>
-        <div class="welcome-version-banner" id="updateBanner">
-          <span>Always use the latest version of CPM agent from IBM Box.</span>
+        <div class="welcome-docs">
+          <div class="welcome-docs-title">For the strongest draft, upload evidence covering:</div>
+          <ul class="welcome-docs-grid">
+            <li>Current CV or work-history profile</li>
+            <li>Program scope, SOW, contract or project overview</li>
+            <li>IPPF top sheet, approved cost case, PCR or EAC extracts</li>
+            <li>Financial evidence for TCV, revenue, cost, GP and variance</li>
+            <li>Steering decks, status reports, SLA/KPI and CSAT/NPS results</li>
+            <li>Organization chart, stakeholder map and FTE/location split</li>
+            <li>Risk, complexity, recovery and major issue evidence</li>
+            <li>Service-line evidence for AO, HCD or SAP requirements</li>
+          </ul>
         </div>
       </div>
       <div class="upload-tile" id="uploadTile">
@@ -1229,6 +1291,8 @@ body {
 
 <!-- Config Modal -->
 <script>
+// Electron capabilities are exposed by preload.js through window.cpmAPI.
+
 // ── Utility — hoisted functions ───────────────────────────────────────────────
 function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
 
@@ -1250,21 +1314,97 @@ function safeArr(val) {
   return [];
 }
 
+function isMeaningfulAgentValue(value) {
+  if (value === null || value === undefined) return false;
+  if (typeof value === "string") {
+    const text = value.trim();
+    return !!text
+      && !/^[\s\u2013\u2014-]+$/.test(text)
+      && !/^(unknown|n\/?a|none|null|not stated|not provided|not found|not available)$/i.test(text);
+  }
+  if (Array.isArray(value)) return value.some(isMeaningfulAgentValue);
+  if (typeof value === "object") return Object.values(value).some(isMeaningfulAgentValue);
+  return true;
+}
+
+function cloneAgentValue(value) {
+  if (value === undefined) return undefined;
+  return JSON.parse(JSON.stringify(value));
+}
+
+// A later agent operation may enhance fields, but omission or a placeholder is
+// not an instruction to erase grounded data from an earlier operation.
+function mergePreservingAgentFields(base, overlay) {
+  if (Array.isArray(base) || Array.isArray(overlay)) {
+    const baseArray = Array.isArray(base) ? base : [];
+    const overlayArray = Array.isArray(overlay) ? overlay : [];
+    if (!isMeaningfulAgentValue(overlayArray)) return cloneAgentValue(baseArray);
+    const length = Math.max(baseArray.length, overlayArray.length);
+    return Array.from({ length }, (_, index) =>
+      mergePreservingAgentFields(baseArray[index], overlayArray[index])
+    ).filter(value => value !== undefined);
+  }
+
+  const baseIsObject = base && typeof base === "object";
+  const overlayIsObject = overlay && typeof overlay === "object";
+  if (baseIsObject || overlayIsObject) {
+    const left = baseIsObject ? base : {};
+    const right = overlayIsObject ? overlay : {};
+    return Object.fromEntries(
+      [...new Set([...Object.keys(left), ...Object.keys(right)])]
+        .map(key => [key, mergePreservingAgentFields(left[key], right[key])])
+        .filter(([, value]) => value !== undefined)
+    );
+  }
+
+  return isMeaningfulAgentValue(overlay) ? cloneAgentValue(overlay) : cloneAgentValue(base);
+}
+
+function summarizeAgentFieldMerge(base, overlay) {
+  const baseFields = base && typeof base === "object" ? base : {};
+  const overlayFields = overlay && typeof overlay === "object" ? overlay : {};
+  return {
+    analyzed: Object.keys(baseFields),
+    completed: Object.keys(overlayFields).filter(key => isMeaningfulAgentValue(overlayFields[key])),
+    preserved: Object.keys(baseFields).filter(key =>
+      isMeaningfulAgentValue(baseFields[key]) && !isMeaningfulAgentValue(overlayFields[key])
+    ),
+  };
+}
+
 // ── State ─────────────────────────────────────────────────────────────────────
+// One-time local reset used during development and troubleshooting. The query
+// flag is removed immediately so an ordinary refresh does not clear new work.
+if (new URLSearchParams(window.location.search).get("resetCache") === "1") {
+  localStorage.clear();
+  sessionStorage.clear();
+  if (window.caches) caches.keys().then(keys => Promise.all(keys.map(key => caches.delete(key))));
+  if (navigator.serviceWorker) {
+    navigator.serviceWorker.getRegistrations().then(items => Promise.all(items.map(item => item.unregister())));
+  }
+  if (window.indexedDB?.databases) {
+    indexedDB.databases().then(items => items.forEach(item => item.name && indexedDB.deleteDatabase(item.name)));
+  }
+  history.replaceState(null, "", window.location.pathname);
+}
+
 const S = {
   files: [], extractedText: "", labeledText: "", docNames: [],
   detectedProjects: [], selectedProject: null,
   eligibilityResult: null, agentAnalysis: null, finalData: null,
+  gapDraftValues: {}, gapDraftSources: {}, complexityDraft: null, complexityDraftVersion: null,
+  complexityRemoved: [], draftProjectId: null,
   package2Mode: false,
-  apiKey: localStorage.getItem("cpm_key") || "sk-RoRwFdmDzN5eT1WnmrszNtKlSNqXFvtl9Bue3jW0GdE",
+  apiKey: localStorage.getItem("cpm_key") || "electron-configured",
 };
 
 // ── Session persistence ────────────────────────────────────────────────────────
-const SESSION_KEY      = "cpm_session_v1";
-const SESSION_TEXT_KEY = "cpm_session_text_v1";
+const SESSION_KEY      = "cpm_session_v2";
+const SESSION_TEXT_KEY = "cpm_session_text_v2";
 
 function saveSession() {
   try {
+    if (document.getElementById("page5")?.classList.contains("active")) captureGapDraft();
     const snap = {
       docNames:          S.docNames,
       detectedProjects:  S.detectedProjects,
@@ -1272,6 +1412,12 @@ function saveSession() {
       eligibilityResult: S.eligibilityResult,
       agentAnalysis:     S.agentAnalysis,
       finalData:         S.finalData,
+      gapDraftValues:    S.gapDraftValues,
+      gapDraftSources:   S.gapDraftSources,
+      complexityDraft:   S.complexityDraft,
+      complexityDraftVersion: S.complexityDraftVersion,
+      complexityRemoved: S.complexityRemoved,
+      draftProjectId:    S.draftProjectId,
       package2Mode:      S.package2Mode,
       savedAt:           Date.now(),
     };
@@ -1289,6 +1435,65 @@ function saveSession() {
 function clearSession() {
   localStorage.removeItem(SESSION_KEY);
   localStorage.removeItem(SESSION_TEXT_KEY);
+}
+
+function captureGapDraft() {
+  const form = document.getElementById("gapForm");
+  if (!form || !S.selectedProject || !form.querySelector(".cpm-gap-input, .cpm-gap-textarea")) return;
+  S.gapDraftValues = Object.fromEntries(
+    Array.from(form.querySelectorAll("input[id], textarea[id], select[id]"))
+      .map(el => [el.id, el.value])
+  );
+  S.complexityDraft = JSON.parse(JSON.stringify(window._cfState || {}));
+  S.complexityDraftVersion = 4;
+  S.draftProjectId = S.selectedProject.id;
+}
+
+function restoreGapDraftValues() {
+  if (!S.selectedProject || S.draftProjectId !== S.selectedProject.id) return;
+  Object.entries(S.gapDraftValues || {}).forEach(([id, value]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const source = S.gapDraftSources?.[id];
+    // Legacy sessions did not track provenance. Preserve their substantive
+    // values, but never let an old blank erase a current agent prefill.
+    if (source || hasGapValue(value)) {
+      el.value = value ?? "";
+      if (source === "autofill") {
+        el.dataset.autofilled = "true";
+        markAutoFilled(el);
+      }
+    }
+  });
+}
+
+function markGapFieldEdited(el, source = "user") {
+  if (!el?.id) return;
+  S.gapDraftSources[el.id] = source;
+  persistGapDraftSoon();
+}
+
+let _draftSaveTimer = null;
+function persistGapDraftSoon() {
+  captureGapDraft();
+  clearTimeout(_draftSaveTimer);
+  _draftSaveTimer = setTimeout(saveSession, 250);
+}
+
+function resetActiveProjectWorkflow() {
+  S.eligibilityResult = null;
+  S.agentAnalysis = null;
+  S.finalData = null;
+  S.gapDraftValues = {};
+  S.gapDraftSources = {};
+  S.complexityDraft = null;
+  S.complexityDraftVersion = null;
+  S.complexityRemoved = [];
+  S.draftProjectId = null;
+  window._cfState = {};
+  document.getElementById("gapForm").innerHTML = "";
+  document.getElementById("qualitySection").innerHTML = "";
+  document.getElementById("detectedTable").innerHTML = "";
 }
 
 function restoreSession() {
@@ -1351,6 +1556,12 @@ function applyRestoredSession() {
   S.eligibilityResult = snap.eligibilityResult || null;
   S.agentAnalysis     = snap.agentAnalysis     || null;
   S.finalData         = snap.finalData         || null;
+  S.gapDraftValues    = snap.gapDraftValues    || {};
+  S.gapDraftSources   = snap.gapDraftSources   || {};
+  S.complexityDraft   = snap.complexityDraft   || null;
+  S.complexityDraftVersion = snap.complexityDraftVersion || null;
+  S.complexityRemoved = Array.isArray(snap.complexityRemoved) ? snap.complexityRemoved : [];
+  S.draftProjectId    = snap.draftProjectId    || null;
   S.package2Mode      = snap.package2Mode      || false;
   try {
     const txt = JSON.parse(localStorage.getItem(SESSION_TEXT_KEY) || "{}");
@@ -1408,19 +1619,6 @@ if (window.cpmAPI?.onBackendLog) {
 }
 
 // ── Update available banner ───────────────────────────────────────────────────
-if (window.cpmAPI?.onUpdateAvailable) {
-  window.cpmAPI.onUpdateAvailable(({ url }) => {
-    const banner = document.getElementById("updateBanner");
-    if (!banner) return;
-    banner.innerHTML = `
-      <span>Always use the latest version of CPM agent from IBM Box.</span>
-      <button class="cds-btn cds-btn-primary" style="padding:2px 14px;font-size:12px;height:28px"
-        onclick="window.cpmAPI.openReleasePage('${url}')">Get Latest</button>
-      <button class="cds-btn cds-btn-ghost" style="padding:2px 10px;font-size:12px;height:28px;color:#fff"
-        onclick="document.getElementById('updateBanner').style.display='none'">✕</button>`;
-    banner.style.display = "flex";
-  });
-}
 function addLog(level, text) {
   const s = document.getElementById("logScroll");
   const d = document.createElement("div");
@@ -1443,9 +1641,24 @@ updateConn();
 document.addEventListener("DOMContentLoaded", () => restoreSession(), { once: true });
 
 // ── Navigation ────────────────────────────────────────────────────────────────
-function goTo(n) {
+const HISTORY_PAGES = new Set([0, 2, 3, 5, 7, 8, 9]);
+function goTo(n, recordHistory=true) {
+  const current = Array.from(document.querySelectorAll(".page")).findIndex(page => page.classList.contains("active"));
+  if (current === 5 && n !== 5) {
+    captureGapDraft();
+    saveSession();
+  }
   document.querySelectorAll(".page").forEach((p,i) => p.classList.toggle("active", i===n));
+  if (recordHistory && current !== n && HISTORY_PAGES.has(n) && history.state?.cpmPage !== n) {
+    history.pushState({ cpmPage: n }, "");
+  }
 }
+history.replaceState({ cpmPage: 0 }, "");
+window.addEventListener("popstate", event => {
+  const page = Number.isInteger(event.state?.cpmPage) ? event.state.cpmPage : 0;
+  goTo(page, false);
+});
+document.getElementById("gapForm").addEventListener("input", persistGapDraftSoon);
 function unlock(n, clickable=true) {
   const b = document.getElementById(`nav${n}`);
   b.classList.remove("locked"); b.classList.add("active");
@@ -1496,9 +1709,9 @@ function renderFiles() {
     const sizeMB  = f.size / 1048576;
     const sizeStr = sizeMB >= 1 ? `${sizeMB.toFixed(1)} MB` : `${(f.size/1024).toFixed(0)} KB`;
     const isTmp   = f.name.startsWith("~$");
-    const isLarge = sizeMB > 30;
+    const isLarge = sizeMB > 100;
     const warn    = isTmp  ? "⚠ Temp file — close the original in Office first"
-                  : isLarge ? `⚠ ${sizeMB.toFixed(0)} MB — may be skipped (limit 30 MB)`
+                  : isLarge ? `⚠ ${sizeMB.toFixed(0)} MB — may be skipped (limit 100 MB)`
                   : null;
     const div = document.createElement("div");
     div.className = `file-row${warn ? " file-warn" : ""}`;
@@ -1572,7 +1785,8 @@ async function startExtraction() {
   // New upload — wipe any previously cached session so stale projects don't bleed through
   clearSession();
   S.detectedProjects = []; S.selectedProject = null;
-  S.eligibilityResult = null; S.agentAnalysis = null; S.finalData = null;
+  S.package2Mode = false;
+  resetActiveProjectWorkflow();
 
   unlock(1, false); goTo(1);
   const prog=document.getElementById("scanProg"), msg=document.getElementById("scanMsg");
@@ -1586,7 +1800,7 @@ async function startExtraction() {
     let extract;
     if (window.cpmAPI) {
       set("Extracting and chunking document text...", 25);
-      const r = await window.cpmAPI.processFiles(S.files.map(f=>f.path));
+      const r = await window.cpmAPI.processFiles(S.files.map(f => f.path));
       if (!r.success) throw new Error(r.error);
       extract = r.data;
     } else {
@@ -1727,20 +1941,28 @@ function renderProjectSelection(detect) {
 
 function selectProject(id) {
   document.querySelectorAll(".proj-card").forEach(c=>c.classList.toggle("selected", c.dataset.id===id));
-  S.selectedProject = S.detectedProjects.find(p=>p.id===id)||null;
+  const nextProject = S.detectedProjects.find(p=>p.id===id)||null;
+  if (S.selectedProject?.id && nextProject?.id !== S.selectedProject.id) resetActiveProjectWorkflow();
+  S.selectedProject = nextProject;
   saveSession();
   document.getElementById("selectBtn").disabled=!S.selectedProject;
 }
 
 function confirmSelection() {
   if (!S.selectedProject) return;
-  markDone(2); runEligibility();
+  markDone(2);
+  if (S.agentAnalysis && S.draftProjectId === S.selectedProject.id) {
+    renderGapForm(S.agentAnalysis);
+    return;
+  }
+  runEligibility();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STEP 3: Eligibility Check
 // ─────────────────────────────────────────────────────────────────────────────
 async function runEligibility() {
+  try {
   unlock(3, false); goTo(3);
   const proj = S.selectedProject;
   document.getElementById("eligSub").textContent = `Checking "${proj?.title||"selected program"}" against IBM CPM submission criteria.`;
@@ -1748,7 +1970,7 @@ async function runEligibility() {
   await delay(400); // Slight pause for UX
 
   // Run checks client-side (fast — no agent call needed)
-  const checks = runEligibilityChecks(proj);
+  const checks = runEligibilityChecks(proj, S.labeledText || S.extractedText || "");
   S.eligibilityResult = checks;
   saveSession();
 
@@ -1787,13 +2009,29 @@ async function runEligibility() {
       <button class="cds-btn cds-btn-ghost" onclick="goTo(2)">← Select Different Program</button>`;
   }
   markDone(3);
+  } catch (err) {
+    const message = err?.message || String(err);
+    const safeMessage = String(message).replace(/[&<>"']/g, char => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[char]);
+    console.error("Eligibility check failed:", err);
+    addLog("error", `Eligibility check failed: ${message}`);
+    const result = document.getElementById("eligResult");
+    if (result) {
+      result.innerHTML = `<div class="cds-notification cds-notification-error">
+        <span class="notif-icon">&#10005;</span>
+        <div class="notif-body"><strong>Eligibility check failed</strong> - ${safeMessage}</div>
+      </div>`;
+    }
+  }
 }
 
-function runEligibilityChecks(proj) {
+function runEligibilityChecks(proj, evidenceText="") {
   const checks = [];
   // TCV check
-  const tcvStr = proj?.tcv||"";
-  const tcvNum = parseFloat(tcvStr.replace(/[^0-9.]/g,""))||0;
+  const tcvSignal = getProjectClipSignal(proj, evidenceText);
+  const tcvStr = tcvSignal.display || "";
+  const tcvNum = tcvSignal.valueM || 0;
   checks.push({ label:"TCV Clip Level",
     status: tcvNum>=3?"pass":tcvNum>=1?"warn":"fail",
     note: tcvNum>=3?`${tcvStr} meets typical CPM clip level ($3M+ for most service lines)`:tcvNum>=1?`${tcvStr} — verify against your specific service line clip level`:`${tcvStr||"Not found"} — may be below minimum clip level` });
@@ -1821,7 +2059,71 @@ function runEligibilityChecks(proj) {
   return checks;
 }
 
-function proceedToAnalyze() { runAnalyze(); }
+function getProjectClipSignal(proj, evidenceText="") {
+  const direct = parseMoneyToMillions(proj?.tcv || "");
+  if (direct.valueM) return { display: proj.tcv, valueM: direct.valueM };
+
+  const sourceDocs = safeArr(proj?.found_in_docs || proj?.source_documents).map(s => String(s).toLowerCase());
+  const sections = splitLabeledDocuments(evidenceText)
+    .filter(sec => !sourceDocs.length || sourceDocs.some(name => sec.name.toLowerCase().includes(name) || name.includes(sec.name.toLowerCase())));
+  const searchSpace = sections.length ? sections : splitLabeledDocuments(evidenceText);
+
+  for (const sec of searchSpace) {
+    const explicit = findFinancialAmount(sec.text, /(?:tcv|total contract value|contract value)[^$0-9]{0,80}([$]?\s*\d[\d,]*(?:\.\d+)?\s*(?:m|mn|million|kusd|usd|k)?)/i, true);
+    if (explicit.valueM) return { display: `${explicit.raw} from ${sec.name}`, valueM: explicit.valueM };
+  }
+
+  for (const sec of searchSpace) {
+    const revenue = findFinancialAmount(sec.text, /(?:rev(?:enue)?\s*:)[^$0-9]{0,40}([$]?\s*\d[\d,]*(?:\.\d+)?\s*(?:m|mn|million|kusd|usd|k)?)/i, true);
+    if (revenue.valueM) {
+      return {
+        display: `${revenue.raw} revenue signal from ${sec.name}; confirm formal TCV before final submission`,
+        valueM: revenue.valueM,
+      };
+    }
+  }
+
+  return { display: "", valueM: 0 };
+}
+
+function splitLabeledDocuments(text="") {
+  const out = [];
+  const re = /=+\s*\n\[DOCUMENT:\s*([^\]]+)\]\s*\n=+\s*\n/g;
+  let match, last = null;
+  while ((match = re.exec(text))) {
+    if (last) out.push({ name: last.name, text: text.slice(last.start, match.index) });
+    last = { name: match[1].trim(), start: re.lastIndex };
+  }
+  if (last) out.push({ name: last.name, text: text.slice(last.start) });
+  return out.length ? out : [{ name: "uploaded documents", text }];
+}
+
+function findFinancialAmount(text, pattern, requireUnit=false) {
+  const m = String(text || "").match(pattern);
+  if (!m) return { raw: "", valueM: 0 };
+  if (requireUnit && !/[$]|m\b|mn|million|kusd|k\s*usd|usd\b|\bk\b/i.test(m[1])) return { raw: "", valueM: 0 };
+  const parsed = parseMoneyToMillions(m[1]);
+  return { raw: m[1].replace(/\s+/g, " ").trim(), valueM: parsed.valueM };
+}
+
+function parseMoneyToMillions(raw="") {
+  const value = String(raw).replace(/[$,]/g, "").match(/\d+(?:\.\d+)?/);
+  if (!value) return { valueM: 0 };
+  const n = Number(value[0]);
+  const lower = String(raw).toLowerCase();
+  if (/k\s*usd|kusd|\bk\b/.test(lower)) return { valueM: n / 1000 };
+  if (/\bm\b|mn|million/.test(lower)) return { valueM: n };
+  if (/usd|\$/.test(lower) && n > 100000) return { valueM: n / 1000000 };
+  return { valueM: n };
+}
+
+function proceedToAnalyze() {
+  if (S.agentAnalysis && S.draftProjectId === S.selectedProject?.id) {
+    renderGapForm(S.agentAnalysis);
+    return;
+  }
+  runAnalyze();
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STEP 4: Analyze selected project
@@ -1886,7 +2188,15 @@ async function runAnalyze() {
     }
     // ────────────────────────────────────────────────────────────────────────
 
-    S.agentAnalysis=result; saveSession(); markDone(4);
+    S.agentAnalysis=result;
+    S.finalData=null;
+    S.gapDraftValues={};
+    S.gapDraftSources={};
+    S.complexityDraft=null;
+    S.complexityDraftVersion=null;
+    S.complexityRemoved=[];
+    S.draftProjectId=S.selectedProject?.id || null;
+    saveSession(); markDone(4);
     await delay(600); renderGapForm(result);
   } catch(err) {
     clearInterval(tick); setConn("disconnected","Agentic Studio — Error");
@@ -1901,14 +2211,14 @@ async function runAnalyze() {
 
 // IBM 8 complexity factors
 const COMPLEXITY_FACTORS = [
-  { id:"foak", name:"First-of-a-Kind (FOAK)",         desc:"New capability never delivered before at IBM or this client" },
-  { id:"csi",  name:"Complex Systems Integration",    desc:"Multiple systems, vendors, platforms or data sources integrated" },
-  { id:"cbdm", name:"Cross-Brand / Multi-LOB",        desc:"Multiple IBM brands, service lines or geographies delivering together" },
-  { id:"pd",   name:"Project Delivery",               desc:"Large scale, compressed timeline, fixed price, or team complexity" },
-  { id:"ce",   name:"Client Environment",             desc:"PSU/government, regulated industry, difficult client org, or political complexity" },
-  { id:"ct",   name:"Client Transformation",          desc:"Major change in client operating model, culture or technology landscape" },
-  { id:"cts",  name:"Contract Terms / Structure",     desc:"Risk-reward, outcome-based, multi-vendor SLAs, or complex commercial construct" },
-  { id:"ide",  name:"Inclusion by Delivery Excellence", desc:"Flagged complex by IBM Delivery Excellence, Delivery Leader or Partner" },
+  { id:"foak", name:"First-of-a-Kind (FOAK) Implementation", desc:"New technology or service context with limited reusable assets, skills, or precedent" },
+  { id:"csi",  name:"Complex Systems Integration (CSI)",     desc:"Multiple applications, migrations, interfaces, systems, or data flows integrated" },
+  { id:"cbdm", name:"Cross Brand Delivery Management",       desc:"Multiple IBM brands, service lines, or delivery units coordinated together" },
+  { id:"pd",   name:"Project Delivery",                      desc:"Geographies, languages, FTE scale, vendors, phased execution, or delivery governance" },
+  { id:"ce",   name:"Client Environment",                    desc:"Challenging client characteristics, troubled history, commitment constraints, or sensitive stakeholders" },
+  { id:"ct",   name:"Client Transformation",                 desc:"Impacted functions, processes, FTEs, operating model change, or change maturity" },
+  { id:"cts",  name:"Contract Terms/Structure",              desc:"Third parties, fixed price, penalties, PCRs, SLAs, outcome-based terms, or commercial risk" },
+  { id:"ide",  name:"Inclusion by Quality, SDL or Partner/AP", desc:"Quality governance, SDL, partner/AP review, industry terms, country terms, or outcome-based payments" },
 ];
 
 const v = id => document.getElementById(id)?.value?.trim() || "";
@@ -1958,11 +2268,12 @@ async function runAutoFill() {
     let filledCount = 0;
     emptyFields.forEach(({ id, label }) => {
       const suggestion = suggested[label] || suggested[id];
-      if (!suggestion) return;
+      if (!hasGapValue(suggestion)) return;
       const el = document.getElementById(id);
       if (el && !el.value?.trim()) {
         el.value = suggestion;
         el.dataset.autofilled = "true";
+        markGapFieldEdited(el, "autofill");
         markAutoFilled(el);
         filledCount++;
       }
@@ -2074,7 +2385,7 @@ function renderGapForm(analysis) {
     ["tcvManaged","TCV Managed"],["startDate","Start"],["endDate","End"],["primaryRole","Role"],["fteTotal","FTEs"]];
   // Detected table — built with string concat to avoid nested template literals
   const tableRows = kf.map(([key,label]) => {
-    const val  = ff[key];
+    const val  = detectedSummaryValue(key, ff);
     const disp = (val && val!=="—" && val!==null)
       ? "<strong>" + val + "</strong>"
       : '<span style="color:var(--cds-text-placeholder)">Not found</span>';
@@ -2101,6 +2412,8 @@ function renderGapForm(analysis) {
       ? `<div class="micro-detected">✓ AI detected: <strong style="margin-left:4px">${group.detected}</strong></div>`
       : "";
     const prompts = group.prompts.map((p, pi) => {
+      const promptKey = String(p.key || pi).replace(/[^a-z0-9_-]+/gi, "_");
+      const controlId = `mp_${group.id}_${promptKey}`;
       // Coerce to string first — agent may return objects/arrays for prefill values
       const ph = String(p.placeholder||"").replace(/`/g,"'").replace(/"/g,"'");
       const pf = String(p.prefill!=null ? (typeof p.prefill==="object" ? JSON.stringify(p.prefill) : p.prefill) : "")
@@ -2111,8 +2424,8 @@ function renderGapForm(analysis) {
           ${p.hint?`<span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--cds-text-secondary);font-size:11px;margin-left:4px">— ${p.hint}</span>`:""}
         </div>
         ${p.type==="textarea"
-          ? `<textarea class="cds-textarea cpm-gap-textarea" id="mp_${group.id}_${pi}" rows="${p.rows||2}" placeholder="${ph}" data-label="${p.label.replace(/"/g,"'")}" oninput="updateGateCheck();scheduleAutoFill()">${pf}</textarea>`
-          : `<input class="cds-input cpm-gap-input" type="text" id="mp_${group.id}_${pi}" value="${pf}" placeholder="${ph}" data-label="${p.label.replace(/"/g,"'")}" oninput="updateGateCheck();scheduleAutoFill()">`
+          ? `<textarea class="cds-textarea cpm-gap-textarea" id="${controlId}" rows="${p.rows||2}" placeholder="${ph}" data-field-key="${promptKey}" data-label="${p.label.replace(/"/g,"'")}" oninput="markGapFieldEdited(this);updateGateCheck();scheduleAutoFill()">${pf}</textarea>`
+          : `<input class="cds-input cpm-gap-input" type="text" id="${controlId}" value="${pf}" placeholder="${ph}" data-field-key="${promptKey}" data-label="${p.label.replace(/"/g,"'")}" oninput="markGapFieldEdited(this);updateGateCheck();scheduleAutoFill()">`
         }
       </div>`;
     }).join("");
@@ -2137,36 +2450,43 @@ function renderGapForm(analysis) {
                  : (rawCF && typeof rawCF === "object") ? Object.values(rawCF)
                  : [];
 
-  // Derived: agent found these — keep all with a factor name so they appear in the UI
-  let derivedCF = cfArray.filter(c => c && c.factor);
+  const projTitle = S.selectedProject?.title || ff.programTitle || "";
+  // Always assess scoped evidence. One weak agent factor must not suppress other
+  // strongly evidenced factors, and grounded local wording replaces boilerplate.
+  const scopedComplexityText = complexityEvidenceText(analysis, ff);
+  const agentCF = normaliseAgentComplexityFactors(cfArray, scopedComplexityText, projTitle, ff);
+  const evidenceCF = clientDeriveComplexity(scopedComplexityText, projTitle, ff);
+  let derivedCF = mergeEvidenceBackedComplexity(agentCF, evidenceCF);
 
-  // ── Client-side fallback: if agent returned nothing, derive from scoped project text ──
-  if (derivedCF.length === 0) {
-    const projTitle = S.selectedProject?.title || ff.programTitle || "";
-    // Scope text to selected project's documents only to avoid cross-project contamination
-    const scopedText = scopeTextForProject(S.labeledText, S.selectedProject) || S.extractedText || "";
-    derivedCF = clientDeriveComplexity(scopedText, projTitle, ff);
-  }
+  // State: fresh evidence is the base; saved user edits are an overlay. Older
+  // partial drafts have no removal metadata, so they migrate without hiding
+  // factors detected by the current analysis.
+  const restoreDraft = S.draftProjectId === S.selectedProject?.id && S.complexityDraft !== null;
+  const savedComplexityDraft = restoreDraft
+    ? JSON.parse(JSON.stringify(S.complexityDraft || {}))
+    : {};
+  derivedCF = filterEvidenceBackedComplexity(derivedCF, scopedComplexityText);
+  const removedKeys = restoreDraft ? S.complexityRemoved : [];
+  window._cfState = mergeComplexityDraftState(derivedCF, savedComplexityDraft, removedKeys);
+  S.complexityDraft = JSON.parse(JSON.stringify(window._cfState));
+  S.complexityDraftVersion = 4;
+  S.complexityRemoved = safeArr(removedKeys).map(normaliseCFKey).filter(Boolean);
 
-  // State: all complexity factors the candidate has confirmed/added
-  window._cfState = {};
-
-  // Pre-populate from derived
-  derivedCF.forEach(c => {
-    const key = normaliseCFKey(c.factor);
-    if (key) window._cfState[key] = {
-      factor: c.factor, name: getCFName(c.factor),
-      elaboration: safeStr(c.elaboration),
-      actions:     safeStr(c.actions),
-      derived: true, editing: false,
-    };
+  console.info("CPM complexity pipeline", {
+    agent: agentCF.map(c => normaliseCFKey(c.factor)).filter(Boolean),
+    localEvidence: evidenceCF.map(c => normaliseCFKey(c.factor)).filter(Boolean),
+    approved: derivedCF.map(c => normaliseCFKey(c.factor)).filter(Boolean),
+    saved: Object.keys(savedComplexityDraft),
+    removed: S.complexityRemoved,
+    displayed: Object.keys(window._cfState),
   });
 
   const cmDiv = document.createElement("div");
   cmDiv.className = "complexity-section";
   cmDiv.id = "complexitySection";
   form.appendChild(cmDiv);
-  renderComplexitySection(groupNum, derivedCF.length);
+  renderComplexitySection(groupNum, Object.values(window._cfState).filter(c => c.derived).length);
+  restoreGapDraftValues();
 
   document.getElementById("qualityGate").style.display = "block";
   updateComplexityCount();
@@ -2187,6 +2507,33 @@ function renderGapForm(analysis) {
 
 function buildMicroGroups(ff, fc, agentQs) {
   return buildDynamicMicroGroups(ff, fc, agentQs);
+}
+
+function detectedSummaryValue(key, ff) {
+  if (hasGapValue(ff[key])) return ff[key];
+  if (key === "tcvManaged") {
+    const signal = getProjectClipSignal(S.selectedProject, S.labeledText || S.extractedText || "");
+    if (signal.valueM) return signal.display;
+  }
+  if (key === "endDate" && /present|current|ongoing/i.test(S.selectedProject?.duration || "")) {
+    return "Present";
+  }
+  return ff[key];
+}
+
+function isFormalTcvValue(value) {
+  const text = safeStr(value);
+  if (!text) return false;
+  if (/revenue|estimated|confirm formal|rev\s*:/i.test(text)) return false;
+  return /(?:^|[^a-z])(?:tcv|contract value|\$?\s*\d[\d,.]*\s*(?:m|mn|million)?)(?:[^a-z]|$)/i.test(text);
+}
+
+function detectedTcvHint(ff) {
+  if (hasGapValue(ff.tcvManaged)) return `TCV Managed: ${safeStr(ff.tcvManaged)}`;
+  if (isFormalTcvValue(S.selectedProject?.tcv)) return `From project detection: ${safeStr(S.selectedProject.tcv)}`;
+  const signal = getProjectClipSignal(S.selectedProject, S.labeledText || S.extractedText || "");
+  if (signal.valueM) return `Revenue evidence only: ${signal.display}`;
+  return null;
 }
 
 function normaliseAgentQuestions(agentQs) {
@@ -2232,7 +2579,52 @@ function questionToPrompt(q, fallback) {
   };
 }
 
-function buildDynamicMicroGroups(ff, fc, agentQs) {
+function hasGapValue(val) {
+  const text = safeStr(val).trim();
+  return !!text && !/^[\s\u2013\u2014-]+$/.test(text) && !/^(unknown|n\/?a|none|null|not stated|not provided|not found|not available)$/i.test(text);
+}
+
+function canonicalLeadership(value) {
+  const aliases = {
+    customerrelationships:"customerRelationships", customerrelationship:"customerRelationships", clientfocus:"customerRelationships",
+    embracingchange:"embracingChange", change:"embracingChange",
+    negotiation:"negotiation", negotiationskills:"negotiation",
+    communicationskills:"communicationSkills", communication:"communicationSkills",
+    problemsolving:"problemSolving", riskmanagement:"problemSolving",
+    collaboration:"collaboration", collaborationandinfluence:"collaboration",
+    mentoring:"mentoring", coaching:"mentoring", talentdevelopment:"mentoring",
+    delegation:"delegation", leadership:"leadership", leadershipskills:"leadership",
+  };
+  const textValue = item => {
+    if (typeof item === "string") return hasGapValue(item) ? item.trim() : "";
+    if (!item || typeof item !== "object") return "";
+    if (Array.isArray(item)) return [...new Set(item.map(textValue).filter(Boolean))].join(" ");
+    const direct = textValue(item.text || item.description || item.summary || item.narrative || item.example);
+    if (direct) return direct;
+    const parts = [
+      ["Situation", item.situation || item.context || item.challenge],
+      ["Action", item.action || item.actions || item.whatIDid || item.what_i_did || item.approach],
+      ["Result", item.result || item.results || item.outcome || item.impact || item.value],
+    ].map(([label, part]) => [label, textValue(part)]).filter(([, text]) => text);
+    return parts.map(([label, text]) => `${label}: ${text}`).join(" ");
+  };
+  const entries = Array.isArray(value) ? value.map((item, index) => [String(index), item]) : Object.entries(value || {});
+  const result = {};
+  const used = new Set();
+  entries.forEach(([rawKey, rawValue]) => {
+    const text = textValue(rawValue);
+    if (!text || used.has(text)) return;
+    const label = `${rawKey} ${text.split(":", 1)[0]}`.toLowerCase().replace(/[^a-z]+/g, "");
+    let key = aliases[String(rawKey).toLowerCase().replace(/[^a-z]+/g, "")];
+    if (!key) key = Object.entries(aliases).find(([alias]) => label.includes(alias))?.[1];
+    if (!key || result[key]) return;
+    result[key] = text;
+    used.add(text);
+  });
+  return result;
+}
+
+function buildDynamicMicroGroupsLegacy(ff, fc, agentQs) {
   const proj = S.selectedProject?.title || "this program";
   const selectedDuration = S.selectedProject?.duration || "the selected duration";
   const basicsQs = getSectionQuestions(agentQs, "candidate_info");
@@ -2342,6 +2734,214 @@ function buildDynamicMicroGroups(ff, fc, agentQs) {
 
 // ── Leadership prefill helpers ────────────────────────────────────────────────
 // Groups known LB keys into 3 leadership example slots: client/stakeholder, problem/change, team/mentoring
+const DELIVERY_REQUIREMENT_FIELDS = {
+  AO: [
+    ["aoMaintainRunService", "Maintain-run service against SLAs, KPIs and service credits for 12+ months"],
+    ["aoManagedServiceTypes", "Application Operations service types personally managed"],
+  ],
+  HCD: [
+    ["hcdLearningPlan", "Hybrid Cloud & Data Offering and Asset learning plan completion"],
+    ["hcdDeliveredOfferings", "Hybrid Cloud & Data offerings successfully delivered"],
+    ["hcdEcosystemCollaboration", "IBM ecosystem, service-line or cloud-provider collaboration"],
+    ["hcdGenAiFoundation", "IBM Consulting Generative and Agentic AI Foundation 2026 (optional)"],
+  ],
+  SAP: [
+    ["sapPhasesOfDelivery", "SAP phases of delivery personally led"],
+    ["sapMethods", "SAP methods used to lead and deliver the implementation"],
+    ["sapIndustryCertification", "SAP industry certification evidence"],
+    ["sapEducation", "SAP delivery education or Leading Success course evidence"],
+    ["sapGiveBack", "SAP team development, mentoring or give-back evidence"],
+    ["sapFteManaged", "SAP FTEs and labour channels personally managed"],
+    ["sapGenAiProductivitySolutions", "GenAI productivity solutions used in SAP delivery"],
+    ["sapCleanCoreSolution", "Clean Core solution approach and customization controls"],
+  ],
+};
+
+function normalizeDeliveryType(value) {
+  const text = safeStr(value).toLowerCase();
+  if (/\bsap\b|s\/4\s*hana|s4\s*hana/.test(text)) return "SAP";
+  if (/hybrid cloud\s*(?:&|and)\s*data|\bhcd\b|cloud and data/.test(text)) return "HCD";
+  if (/application operations|\bapp(?:lication)?\s*ops\b|\bao\b/.test(text)) return "AO";
+  return "";
+}
+
+function inferDeliveryType(ff) {
+  const explicit = normalizeDeliveryType(ff.deliveryType || ff.applicableDeliveryType);
+  if (explicit && ff.deliveryTypeConfirmed === true) return { type:explicit, needsConfirmation:false };
+  const organization = normalizeDeliveryType([ff.serviceLine, ff.owningServiceLine, ff.practice].filter(Boolean).join(" "));
+  const scope = [ff.programTitle, ff.overallProgramTitle, ff.profileProjectName, ff.projectTitle, ff.project_scope, ff.candidate_scope, ff.scopeAndResponsibilities, ff.solutionTechnology, ff.technology]
+    .filter(Boolean).join(" ").toLowerCase();
+  const scoped = /\bsap\b.{0,40}(?:implementation|rollout|migration|conversion)|(?:s\/4\s*hana|s4\s*hana).{0,40}(?:implementation|rollout|migration|conversion)/.test(scope) ? "SAP"
+    : /data\s*(?:&|and)\s*analytics|data platform|data engineering|hybrid cloud|cloud platform|cloud migration|cloud moderni[sz]ation/.test(scope) ? "HCD"
+    : /application operations|custom ams|aiops services|quality engineering services|ams for (?:sap|oracle|isv)/.test(scope) ? "AO" : "";
+  if (scoped) return { type:scoped, needsConfirmation:!explicit || explicit !== scoped };
+  if (organization) return { type:organization, needsConfirmation:false };
+  if (explicit) return { type:explicit, needsConfirmation:false };
+  return { type:"", needsConfirmation:true };
+}
+
+function phaseValue(phase, ...keys) {
+  for (const key of keys) if (hasGapValue(phase?.[key])) return phase[key];
+  return "";
+}
+
+function buildDynamicMicroGroups(ff, fc, agentQs) {
+  const proj = S.selectedProject?.title || "this program";
+  const selectedDuration = S.selectedProject?.duration || "the selected duration";
+  const groups = [];
+  const add = (prompts, keys, prompt) => {
+    if (keys.some(key => !hasGapValue(ff[key]))) prompts.push({ key: prompt.key || keys[0], ...prompt });
+  };
+  const push = group => {
+    if (group.prompts.length) groups.push(group);
+  };
+
+  const basics = [];
+  add(basics, ["candidateName"], {label:"Full name", required:true, type:"text", prefill:ff.candidateName||"", placeholder:"e.g. Satya Mishra"});
+  add(basics, ["email"], {label:"IBM email", required:true, type:"text", prefill:ff.email||"", placeholder:"e.g. firstname.lastname@ibm.com"});
+  add(basics, ["market"], {label:"IBM Market", required:true, type:"text", prefill:ff.market||"", placeholder:"e.g. India / UKI / Americas"});
+  add(basics, ["serviceLine"], {label:"Service Line", required:true, type:"text", prefill:ff.serviceLine||"", placeholder:"e.g. Hybrid Cloud & Data"});
+  add(basics, ["practice"], {label:"Practice / team", required:false, type:"text", prefill:ff.practice||"", placeholder:"e.g. AI & Analytics"});
+  push({ id:"basics", title:"Your Details", priority:"critical", detected: ff.candidateName || null, prompts: basics });
+
+  const projTcvRaw = S.selectedProject?.tcv || "";
+  const formalProjectTcv = isFormalTcvValue(projTcvRaw) ? projTcvRaw : "";
+  const projTcvNum = formalProjectTcv.replace(/[^0-9.]/g, "");
+  const tcvPrefill = safeStr(ff.tcvTotal) || (projTcvNum ? projTcvNum : "");
+  const program = [];
+  add(program, ["tcvTotal"], {label:"Total program TCV ($M)", required:true, type:"text", prefill:tcvPrefill, placeholder:"e.g. 8.5"});
+  add(program, ["tcvManaged"], {label:"TCV you personally managed ($M)", required:true, type:"text", prefill:safeStr(ff.tcvManaged) || tcvPrefill, placeholder:"e.g. 5.2"});
+  add(program, ["ippfContractIds"], {label:"IPPF contract / work-item IDs", required:false, type:"text", prefill:safeStr(ff.ippfContractIds), placeholder:"Enter the formal IPPF IDs, or Not provided"});
+  add(program, ["startDate"], {label:`Start date for ${proj} (${selectedDuration})`, required:true, type:"text", prefill:safeStr(ff.startDate), placeholder:"e.g. 01/2022"});
+  add(program, ["endDate"], {label:`End date for ${proj} (${selectedDuration})`, required:true, type:"text", prefill:safeStr(detectedSummaryValue("endDate", ff)), placeholder:"e.g. Present"});
+  add(program, ["fteTotal", "fteOnshore", "fteOffshore", "fteContract"], {
+    label:"Team size - total FTEs (onshore / offshore / contract)", required:true, type:"text",
+    prefill:ff.fteTotal ? `${safeStr(ff.fteTotal)} total (${safeStr(ff.fteOnshore)||"?"} onshore, ${safeStr(ff.fteOffshore)||"?"} offshore, ${safeStr(ff.fteContract)||"?"} contract)` : "",
+    placeholder:"e.g. 45 total (10 onshore, 30 offshore, 5 contract)"
+  });
+  push({ id:"program_basics", title:"Program Numbers", priority:"critical",
+    detected: ff.tcvManaged ? `TCV Managed: ${safeStr(ff.tcvManaged)}` : detectedTcvHint(ff),
+    prompts: program
+  });
+
+  const scopeFilled = hasGapValue(ff.scopeAndResponsibilities) && safeStr(ff.scopeAndResponsibilities).length > 30;
+  if (!scopeFilled) {
+    groups.push({ id:"candidate_scope", title:`Your Personal Scope on ${proj}`, priority:"critical",
+      detected: null,
+      prompts:[
+        {key:"program_goal", label:`What was the program trying to achieve for the client during ${selectedDuration}?`, required:true, type:"textarea", rows:2, hint:`Answer only for ${proj}.`, prefill:"", placeholder:"1-2 lines on the business goal for the selected program."},
+        {key:"candidate_scope", label:"What did YOU specifically own and deliver?", required:true, type:"textarea", rows:3, hint:"Your scope, team, and accountability - not the overall client account.", prefill:safeStr(ff.scopeAndResponsibilities), placeholder:"Describe your personal delivery ownership for the selected project."},
+      ]
+    });
+  }
+
+  const financials = [];
+  const coreFinancialsFilled = hasGapValue(ff.revenueActual) || hasGapValue(ff.gpPercent) || hasGapValue(ff.tcvTotal);
+  if (!coreFinancialsFilled) {
+    financials.push({key:"financial_summary", label:`What are the selected project's financials for ${selectedDuration}?`, required:true, type:"text", hint:"Rough numbers are fine if exact figures are not available.", prefill:"", placeholder:"Revenue $5M | Cost $3.5M | GP $1.5M | GP% 30%"});
+  }
+  add(financials, ["financialBaseline"], {label:"Approved FMB / price-case baseline", required:false, type:"text", prefill:safeStr(ff.financialBaseline), placeholder:"e.g. FMB $4.2M revenue, GP 28%"});
+  add(financials, ["varianceReason", "financialVariance"], {label:"Variance vs approved price case", required:false, type:"text", prefill:safeStr(ff.financialVarianceExplanation || ff.financialVariance), placeholder:"e.g. within approved GP, or variance and recovery actions"});
+  add(financials, ["financialManagementSystem"], {label:"Financial tracking system used", required:false, type:"text", prefill:safeStr(ff.financialManagementSystem)||"IBM IPPF", placeholder:"e.g. IBM IPPF monthly + weekly internal burn tracking"});
+  push({ id:"financials", title:"Financial Performance", priority:"critical",
+    detected: ff.gpPercent ? `GP%: ${safeStr(ff.gpPercent)}` : ff.financialBaseline ? "Some financial data found" : null,
+    prompts: financials
+  });
+
+  const outcomesFilled = hasGapValue(ff.projectOutcomes) || hasGapValue(ff.contractualDeliverables);
+  if (!outcomesFilled) {
+    groups.push({ id:"outcomes", title:"Outcomes & Results", priority:"critical",
+      detected: null,
+      prompts:[
+        {key:"outcome_milestones", label:`What were the key results from ${proj}?`, required:true, type:"textarea", rows:2, prefill:"", placeholder:"Key milestones, go-lives, measurable delivery results."},
+        {key:"outcome_csat", label:"Client satisfaction - NPS, CSAT, or any feedback?", required:false, type:"text", prefill:safeStr(ff.clientSatisfactionScore), placeholder:"e.g. CSAT 9.6/10 average, NPS +42"},
+      ]
+    });
+  }
+
+  const leadershipSource = canonicalLeadership(ff.leadershipBehaviors || ff.leadership_behaviors || {});
+  ff.leadershipBehaviors = leadershipSource;
+  const lbCount = Object.values(leadershipSource).filter(hasGapValue).length;
+  const leadershipDefinitions = [
+    ["customerRelationships", "Customer Relationships"],
+    ["embracingChange", "Embracing Change"],
+    ["negotiation", "Negotiation"],
+    ["communicationSkills", "Communication Skills"],
+    ["problemSolving", "Problem Solving"],
+    ["collaboration", "Collaboration"],
+    ["mentoring", "Mentoring"],
+    ["delegation", "Delegation"],
+    ["leadership", "Leadership"],
+  ];
+  const missingLeadership = leadershipDefinitions.filter(([key]) => !hasGapValue(leadershipSource[key]));
+  window._leadershipGapKeys = missingLeadership.map(([key]) => key);
+  if (missingLeadership.length) {
+    groups.push({ id:"leadership", title:"Missing Leadership Examples", priority:"important",
+      detected: lbCount > 0
+        ? `${lbCount} of 9 leadership behaviours found - answer only the missing behaviours below`
+        : null,
+      prompts: missingLeadership.map(([key, label]) => ({
+        key,
+        label,
+        required:true,
+        type:"textarea",
+        rows:3,
+        prefill:"",
+        hint:"Use one distinct example. Include the situation, what you personally did, and the result or impact.",
+        placeholder:`Evidence-backed ${label.toLowerCase()} example.`,
+      })),
+    });
+  }
+
+  const governance = [];
+  add(governance, ["endToEndResponsibility"], {label:"End-to-end responsibility for delivery and financial performance?", required:true, type:"text", prefill:safeStr(ff.endToEndResponsibility), placeholder:"Yes, or No with the exact responsibility boundary"});
+  add(governance, ["commercialConstruct"], {label:"Commercial construct for your scope", required:false, type:"textarea", rows:2, prefill:safeStr(ff.commercialConstruct), placeholder:"e.g. SLA-based AMS, fixed price, T&M, service credits or change-control terms"});
+  add(governance, ["riskReward"], {label:"Risk/reward, penalties or service-credit exposure", required:false, type:"textarea", rows:2, prefill:safeStr(ff.riskReward), placeholder:"State the contractual exposure and what you did to manage it, or Not applicable"});
+  add(governance, ["genAIExperience"], {label:"GenAI productivity solutions used in delivery", required:false, type:"textarea", rows:2, prefill:safeStr(ff.genAIExperience), placeholder:"Describe only evidenced GenAI or agentic AI solutions and your role, or Not applicable"});
+  push({ id:"governance", title:"Delivery & Commercial Accountability", priority:"important", detected:null, prompts:governance });
+
+  const solution = [];
+  const firstPhase = Array.isArray(ff.phases) && ff.phases[0] && typeof ff.phases[0] === "object" ? ff.phases[0] : {};
+  if (!hasGapValue(phaseValue(firstPhase, "deliveryModel", "delivery_model") || ff.deliveryModel)) {
+    solution.push({key:"deliveryModel", label:"Delivery model", required:true, type:"textarea", rows:2, prefill:"", placeholder:"Onshore/offshore model, methods, client role and subcontractor usage."});
+  }
+  if (!hasGapValue(phaseValue(firstPhase, "solution", "solutionTechnology") || ff.solutionTechnology)) {
+    solution.push({key:"solutionTechnology", label:"Solution delivered", required:true, type:"textarea", rows:2, prefill:"", placeholder:"The business or technical solution delivered in this profile scope."});
+  }
+  if (!hasGapValue(phaseValue(firstPhase, "technology", "technologyStack", "solutionTechnology") || ff.technology)) {
+    solution.push({key:"technology", label:"Technology used", required:true, type:"textarea", rows:2, prefill:"", placeholder:"Platforms, products, integration and major technology components."});
+  }
+  push({ id:"solution_details", title:"Delivery Solution Details", priority:"important", detected:null, prompts:solution });
+
+  const phasePrompts = [];
+  const phases = Array.isArray(ff.phases) && ff.phases.length ? ff.phases : [{
+    name:"", fromDate:ff.startDate, toDate:ff.endDate, description:"",
+  }];
+  window._phaseGapCount = Math.min(phases.length, 3);
+  phases.slice(0, 3).forEach((phase, index) => {
+    const number = index + 1;
+    if (!hasGapValue(phaseValue(phase, "name", "phaseName"))) phasePrompts.push({key:`phase${index}_name`, label:`Phase ${number} name`, required:true, type:"text", prefill:"", placeholder:"e.g. Design and Mobilization"});
+    if (!hasGapValue(phaseValue(phase, "fromDate", "startDate", "from"))) phasePrompts.push({key:`phase${index}_fromDate`, label:`Phase ${number} start date`, required:true, type:"text", prefill:"", placeholder:"MM/YYYY"});
+    if (!hasGapValue(phaseValue(phase, "toDate", "endDate", "to"))) phasePrompts.push({key:`phase${index}_toDate`, label:`Phase ${number} end date`, required:true, type:"text", prefill:"", placeholder:"MM/YYYY or Present"});
+    if (!hasGapValue(phaseValue(phase, "description", "phaseDescription"))) phasePrompts.push({key:`phase${index}_description`, label:`Phase ${number} description`, required:true, type:"textarea", rows:2, prefill:"", placeholder:"Candidate-owned work and outcome during this evidenced period."});
+  });
+  push({ id:"phases", title:"Delivery Phases", priority:"important", detected:null, prompts:phasePrompts });
+
+  const delivery = inferDeliveryType(ff);
+  const deliveryPrompts = [];
+  if (!hasGapValue(ff.deliveryType) || delivery.needsConfirmation) {
+    deliveryPrompts.push({key:"deliveryType", label:"Applicable delivery section", required:true, type:"text", prefill:delivery.type, hint:"Confirm one value: AO, HCD, or SAP.", placeholder:"AO, HCD, or SAP"});
+  }
+  if (delivery.type) {
+    DELIVERY_REQUIREMENT_FIELDS[delivery.type].forEach(([key, label]) => {
+      if (!hasGapValue(ff[key])) deliveryPrompts.push({key, label, required:key !== "hcdGenAiFoundation", type:"textarea", rows:2, prefill:"", placeholder:"Provide concise evidence, or Not applicable if the template marks it optional."});
+    });
+  }
+  push({ id:"service_line", title:"Service-Line Delivery Evidence", priority:"critical", detected:delivery.type ? `${delivery.type}${delivery.needsConfirmation ? " - confirm" : ""}` : null, prompts:deliveryPrompts });
+
+  return groups;
+}
+
 const LB_SLOT = {
   0: ["Client_focus","customerRelationships","customer","client","stakeholder","negotiation","communication","communicationSkills"],
   1: ["problemSolving","problemsolving","embracingChange","change","leadership","leadershipskills","delegation","riskManagement"],
@@ -2360,37 +2960,35 @@ function condenseLB(text, maxLen = 280) {
   return out.trim() || text.slice(0, maxLen).trim();
 }
 
-function getLeadershipPrefills(ff, selectedProject) {
+function getLeadershipPrefills(ff) {
   const lb = ff.leadershipBehaviors || ff.leadership_behaviors || {};
   const entries = Object.entries(lb).filter(([,v]) => v && typeof v === "string" && v.length > 20);
+  const patterns = [
+    /client|customer|stakeholder|relationship|negotiat|communication/i,
+    /problem|risk|issue|escalat|pressure|change|decision|ownership|accountability/i,
+    /mentor|talent|delegat|coach|upskill|certif|cross[- ]training|capability/i,
+  ];
+  const used = new Set();
+  const slotValues = patterns.map(pattern => {
+    const index = entries.findIndex(([key, value], i) =>
+      !used.has(i) && pattern.test(`${key} ${value}`)
+    );
+    if (index < 0) return "";
+    used.add(index);
+    return condenseLB(entries[index][1]);
+  });
 
-  // Try to match each slot by key name
-  const slotValues = [null, null, null];
-  for (let slot = 0; slot <= 2; slot++) {
-    const keys = LB_SLOT[slot];
-    for (const [k, v] of entries) {
-      if (keys.some(kw => k.toLowerCase().includes(kw.toLowerCase()))) {
-        slotValues[slot] = condenseLB(v); break;
-      }
+  // Preserve additional agent evidence when a response did not use explicit
+  // behavior names. Never synthesize generic leadership prose locally.
+  for (let slot = 0; slot < slotValues.length; slot++) {
+    if (slotValues[slot]) continue;
+    const index = entries.findIndex(([, value], i) => !used.has(i) && hasGapValue(value));
+    if (index >= 0) {
+      used.add(index);
+      slotValues[slot] = condenseLB(entries[index][1]);
     }
   }
-
-  // Fill any empty slots from remaining unused entries
-  const used = new Set(slotValues.filter(Boolean));
-  const spare = entries.map(([,v]) => condenseLB(v)).filter(v => !used.has(v));
-  let si = 0;
-  for (let i = 0; i <= 2; i++) {
-    if (!slotValues[i] && spare[si]) slotValues[i] = spare[si++];
-  }
-
-  // Fallback: derive client-side if agent returned nothing
-  if (!slotValues[0] && !slotValues[1]) {
-    const docText = scopeTextForProject(S.labeledText, selectedProject) || S.extractedText || "";
-    const derived = clientDeriveLeadership(docText, ff);
-    for (let i = 0; i <= 2; i++) slotValues[i] = slotValues[i] || derived[i] || "";
-  }
-
-  return slotValues.map(v => v || "");
+  return slotValues;
 }
 
 function clientDeriveLeadership(text, ff) {
@@ -2422,6 +3020,7 @@ const CF_NAME_MAP = {
 };
 function normaliseCFKey(factorName) {
   const n = (factorName||"").toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(CF_NAME_MAP, n)) return n;
   if (n.includes("first")||n.includes("foak")) return "foak";
   if (n.includes("integrat")||n.includes("csi")) return "csi";
   if (n.includes("cross")||n.includes("brand")||n.includes("multi-lob")) return "cbdm";
@@ -2433,7 +3032,102 @@ function normaliseCFKey(factorName) {
   return null;
 }
 
+function normaliseAgentComplexityFactors(rawFactors, evidenceText, projTitle, ff) {
+  const t = safeStr(evidenceText).toLowerCase();
+  return safeArr(rawFactors).map(raw => {
+    const item = typeof raw === "string" ? { factor: raw } : raw;
+    if (!item || typeof item !== "object") return null;
+    const key = normaliseCFKey(item.factor || item.name || item.category);
+    if (!key || !hasComplexityEvidence(key, t)) return null;
+
+    const grounded = groundedComplexityContent(key, evidenceText, projTitle, ff);
+    if (grounded?.elaboration && grounded?.actions) {
+      return {
+        factor: CF_NAME_MAP[key],
+        elaboration: grounded.elaboration,
+        actions: grounded.actions,
+      };
+    }
+
+    const proposed = {
+      factor: CF_NAME_MAP[key],
+      elaboration: safeStr(item.elaboration || item.description),
+      actions: safeStr(item.actions || item.mitigations),
+    };
+    return proposed.elaboration && proposed.actions && !isGenericComplexityNarrative(proposed)
+      ? proposed
+      : null;
+  }).filter(Boolean);
+}
+
 // ── Scope labeled text to only the selected project's source documents ────────
+function filterEvidenceBackedComplexity(factors, evidenceText) {
+  const t = safeStr(evidenceText).toLowerCase();
+  const seen = new Set();
+  return safeArr(factors).filter(f => {
+    const key = normaliseCFKey(f.factor || f.name);
+    if (!key || seen.has(key)) return false;
+    const ok = hasComplexityEvidence(key, t);
+    if (ok) seen.add(key);
+    return ok;
+  });
+}
+
+function mergeEvidenceBackedComplexity(agentFactors, evidenceFactors) {
+  const merged = new Map();
+  // Grounded local factors win because their wording is assembled from concrete
+  // selected-project signals instead of generic category descriptions.
+  safeArr(evidenceFactors).forEach(f => {
+    const key = normaliseCFKey(f.factor || f.name);
+    if (key) merged.set(key, f);
+  });
+  safeArr(agentFactors).forEach(f => {
+    const key = normaliseCFKey(f.factor || f.name);
+    if (!key || merged.has(key)) return;
+    if (isGenericComplexityNarrative(f)) return;
+    merged.set(key, f);
+  });
+  return [...merged.values()];
+}
+
+function isGenericComplexityNarrative(factor) {
+  const text = `${safeStr(factor?.elaboration)} ${safeStr(factor?.actions)}`.toLowerCase();
+  return /qualifies (?:under|as) .+ because|challenging client characteristics, troubled history|transparent communication, stakeholder alignment, escalation discipline|structured governance, clear accountability, milestone tracking|clear interface ownership, layered testing, dependency tracking/i.test(text);
+}
+
+function hasComplexityEvidence(key, t) {
+  const has = re => re.test(t);
+  const countTerms = terms => terms.reduce((n, term) => n + (t.includes(term) ? 1 : 0), 0);
+  switch (key) {
+    case "pd":
+      return has(/\b(?:50\+|[5-9]\d|1\d{2,})\s*(?:fte|ftes|resources|people)\b|headcount\s*:\s*total|3\s+or\s+more\s+delivery\s+sites|multiple\s+(?:geograph|geo|market|delivery site|location|vendor|service provider)|onshore|offshore|vendor relationships?|ramp\s+down|delivery governance|dependency on other (?:third party|client|ibm) projects/i);
+    case "csi":
+      return has(/multiple\s+(?:subsystems?|applications?|systems?|platforms?|components?|interfaces?)|complex\s+(?:application|system|solution)|extensive integration|data migration|data cleansing|interface parameters?|performance sla|high availability|legacy systems?|custom applications?|base product.*not supported|system.*yet to be developed/i)
+        || countTerms(["cognos", "qlik", "power bi", "sap", "oracle", "salesforce", "servicenow", "workday", "azure", "aws", "gcp", "data warehouse", "data platform"]) >= 2;
+    case "ce":
+      return has(/challenging client|troubled (?:history|delivery)|weak client commitment|commitment constraints?|vast stakeholder spread|stakeholder (?:spread|change|dynamics|landscape)|sensitive stakeholder|unresolved issues?|issues still persist|impacting delivery|escalation|low trust|relationship challenge/i);
+    case "ct":
+      return has(/significant client transformation|client transformation|digital transformation|cloud transformation|cognitive transformation|mobile transformation|operating model change|change maturity|organizational change|organisational change|large numbers of impacted (?:business units|employees|users|ftes)|impacted functions|impacted processes|adoption planning|new ways of working/i)
+        || [
+          /transformation journey/i, /decommission(?:ing)?(?: journey)?/i,
+          /moderni[sz]ation/i, /cloud migration/i, /insourcing/i,
+          /talent transformation|cross[- ]training|upskilling/i,
+        ].filter(re => re.test(t)).length >= 2;
+    case "foak":
+      return has(/first[- ]of[- ]a[- ]kind|foak|no reusable assets?|new to (?:the )?(?:local )?market|no critical skills?|no in-market expertise|new delivery method|new delivery approach|never done before|first for (?:ibm|client)|limited reusable assets?|limited precedent/i);
+    case "cbdm":
+      return has(/cross[- ]brand(?: delivery)?|multiple ibm (?:brands|service lines|delivery units|units) (?:involved|coordinated|delivering|delivery)|delivery across multiple ibm (?:brands|service lines|units)/i)
+        || (has(/\b(?:(?:ibm|offshore)\s+)?garage(?:\s+team|\s+offshore\s+pm)?\b/i)
+          && has(/multiple (?:ibm )?(?:teams|delivery teams|service lines|delivery units)|(?:bi|data engineering|platform|cloud|software) (?:delivery )?teams/i));
+    case "cts":
+      return has(/fixed price|penalties|service credits|project change request|\bpcr\b|outcome-based payments?|risk[- ]reward|weak change process|commercial construct|significant contracting risk|multiple third parties|contract terms|contract structure/i);
+    case "ide":
+      return has(/global quality squad|quality leader|sdl|partner\/ap|approval partner|deemed complex|country[- ]specific provisions|tcv clip levels?|complex deal|quality governance|current ibm rules dictating treatment as complex/i);
+    default:
+      return false;
+  }
+}
+
 function scopeTextForProject(labeledText, selectedProject) {
   if (!labeledText || !selectedProject?.found_in_docs?.length) return "";
   const wanted = new Set(selectedProject.found_in_docs.map(n => String(n).trim().toLowerCase()));
@@ -2441,6 +3135,23 @@ function scopeTextForProject(labeledText, selectedProject) {
   return sections
     .filter(s => { const m = s.match(/\[DOCUMENT:\s*(.+?)\]/); return m && wanted.has(m[1].trim().toLowerCase()); })
     .join("\n\n").trim();
+}
+
+function complexityEvidenceText(analysis, ff) {
+  const serverScope = analysis?._meta?.evidenceScope;
+  const documentText = serverScope === "full-extracted-text"
+    ? (S.extractedText || S.labeledText || "")
+    : (scopeTextForProject(S.labeledText, S.selectedProject) || S.extractedText || "");
+  // These values were extracted from the same documents. Include them so
+  // formatting and filename mismatches do not hide evidence. The factor list
+  // itself is deliberately excluded so a category cannot prove itself.
+  const structured = [
+    ff?.orgStructure, ff?.scopeAndResponsibilities, ff?.phases,
+    ff?.projectOutcomes, ff?.contractualDeliverables, ff?.otherOutcomes,
+    ff?.leadershipBehaviors, ff?.commercialConstruct, ff?.varianceReason,
+    ff?.varianceManagement,
+  ].map(safeStr).filter(Boolean).join("\n");
+  return `${documentText}\n${structured}`.trim();
 }
 
 // ── Client-side keyword-based complexity derivation ───────────────────────────
@@ -2472,9 +3183,8 @@ function clientDeriveComplexity(text, projTitle, ff) {
     },
     {
       key:"cbdm", name:"Cross Brand Delivery Management",
-      signals:["cross brand","cross-brand","multiple ibm brands","ibm consulting","watson","ibm cloud",
-               "cloud","consulting","multiple service line","multi.lob","multi-lob","cross-functional",
-               "ams.*ad","ams and ad","multiple ibm units"],
+      signals:["cross brand","cross-brand","multiple ibm brands","multiple ibm units",
+               "ibm consulting.*ibm cloud","ibm consulting.*watson","ibm cloud.*ibm consulting","watson.*ibm consulting"],
       elab: () => `${projTitle} qualifies as Cross Brand Delivery Management because delivery had to be coordinated across multiple IBM brands, service lines, or IBM delivery units.`,
       actions: "I coordinated the work across IBM teams, aligned responsibilities and governance, and kept cross-brand dependencies visible through regular checkpoints.",
     },
@@ -2506,16 +3216,16 @@ function clientDeriveComplexity(text, projTitle, ff) {
     {
       key:"cts", name:"Contract Terms/Structure",
       signals:["third parties","third party","fixed price","penalties","penalty","pcr","project change request",
-               "change request","contract terms","contract structure","commercial construct","outcome-based",
-               "outcomes-based","sla","risk-reward","risk reward"],
+               "contract terms","contract structure","commercial construct","outcome-based",
+               "outcomes-based","risk-reward","risk reward"],
       elab: () => `${projTitle} qualifies under Contract Terms/Structure because it involved third parties, fixed-price commitments, penalties, PCRs, SLAs, or outcome-based commercial terms.`,
       actions: "I managed the commercial structure through disciplined scope control, change governance, SLA tracking, and early escalation of contractual risks.",
     },
     {
       key:"ide", name:"Inclusion by Quality, SDL or Partner/AP",
-      signals:["quality","sdl","partner","ap","approval partner","industry-specific","industry specific",
+      signals:["global quality squad","quality leader","sdl","partner/ap","approval partner","industry-specific","industry specific",
                "country-specific","country specific","outcome-based payments","outcomes-based payments",
-               "global quality squad","delivery excellence"],
+               "deemed complex","tcv clip level"],
       elab: () => `${projTitle} qualifies under Inclusion by Quality, SDL or Partner/AP because complexity was introduced by quality governance, SDL, partner/AP review, industry terms, country terms, or outcome-based payments.`,
       actions: "I worked with quality and leadership stakeholders to make the complexity visible, align controls, and manage delivery against the required governance expectations.",
     },
@@ -2525,17 +3235,158 @@ function clientDeriveComplexity(text, projTitle, ff) {
     const matched = rule.signals.some(sig => {
       try { return new RegExp(sig, "i").test(t); } catch { return t.includes(sig); }
     });
-    if (matched) {
+    const grounded = matched ? groundedComplexityContent(rule.key, text, projTitle, ff) : null;
+    if (grounded) {
       derived.push({
         factor:      rule.name,
-        elaboration: typeof rule.elab === "function" ? rule.elab(t, projTitle) : rule.elab,
-        actions:     rule.actions,
+        elaboration: grounded.elaboration,
+        actions:     grounded.actions,
       });
     }
     if (derived.length >= 5) break; // cap at 5 auto-derived
   }
 
-  return derived;
+  return filterEvidenceBackedComplexity(derived, text);
+}
+
+function groundedComplexityContent(key, text, projTitle, ff) {
+  const t = safeStr(text).toLowerCase();
+  const title = safeStr(projTitle) || "The selected program";
+  const scopedRoleText = `${safeStr(ff?.scopeAndResponsibilities)} ${safeStr(ff?.orgStructure)} ${safeStr(ff?.projectOutcomes)}`.toLowerCase();
+
+  if (key === "pd") {
+    const fieldCount = Number.parseInt(safeStr(ff?.fteTotal).match(/\d+/)?.[0] || "", 10);
+    const sourceCount = Number.parseInt(
+      t.match(/(?:headcount\s*:?\s*total\s*:?\s*|portfolio of\s*~?\s*|team of\s*)(\d{2,3})\s*(?:fte|ftes)?/i)?.[1]
+      || t.match(/\b(\d{2,3})\s*(?:fte|ftes|resources|people)\b/i)?.[1]
+      || "",
+      10
+    );
+    const count = Number.isFinite(fieldCount) && fieldCount >= 50 ? fieldCount : sourceCount;
+    if (!Number.isFinite(count) || count < 50) return null;
+    const deliveryModel = /onshore/.test(t) && /offshore/.test(t) ? " with onshore and offshore delivery coordination" : "";
+    const workstreams = /\bams\b/.test(t) && /\bad\b/.test(t) ? " across AMS and AD workstreams" : "";
+    const actionParts = [];
+    if (/i managed a large.?scale portfolio|manag(?:e|ed|ing) a (?:large.?scale )?portfolio/.test(t)) actionParts.push(`I managed the ${count}-FTE portfolio${workstreams}`);
+    if (/delivery governance/.test(t)) actionParts.push("maintained delivery governance");
+    if (/risk (?:and issue )?management|proactive risk management/.test(t)) actionParts.push("managed delivery risks and issues");
+    if (/sla adherence|ensured all slas|all slas are met/.test(t)) actionParts.push("maintained SLA adherence");
+    return {
+      elaboration: `${title} involved delivery at a scale of ${count} FTE${workstreams}${deliveryModel}.`,
+      actions: actionParts.length
+        ? `${actionParts.join("; ")}.`
+        : "",
+    };
+  }
+
+  if (key === "csi") {
+    const technologies = [
+      ["cognos", "Cognos"], ["qlik", "QlikView/Qlik"], ["power bi", "Power BI"],
+      ["etl", "ETL"], ["data platform", "data platforms"], ["data warehouse", "data warehouses"],
+      ["oracle", "Oracle"], ["sap", "SAP"], ["azure", "Azure"], ["gcp", "GCP"],
+    ].filter(([needle]) => t.includes(needle)).map(([, label]) => label).slice(0, 6);
+    if (technologies.length < 2 && !/multiple (?:systems|applications|platforms|interfaces)/.test(t)) return null;
+    const actions = [];
+    const actionText = scopedRoleText || t;
+    if (/manag(?:e|ed|ing|es).{0,140}(?:bi|data).{0,100}(?:applications|platforms|teams)/.test(actionText)) actions.push("I managed delivery across the BI and data platforms");
+    else if (/i led the delivery of|led delivery of/.test(actionText)) actions.push("I led delivery across the applications and platforms");
+    if (/sla adherence|ensured all slas|all slas are met/.test(actionText)) actions.push("maintained SLA performance");
+    if (/escalations? (?:are|were )?managed|managed.{0,30}escalations?/.test(actionText)) actions.push("managed escalations across the platform landscape");
+    return {
+      elaboration: `${title} covered multiple BI, data, and platform technologies, including ${technologies.join(", ")}.`,
+      actions: actions.length ? `${actions.join(" and ")}.` : "",
+    };
+  }
+
+  if (key === "cbdm") {
+    const actionText = `${t} ${scopedRoleText}`;
+    const groupText = actionText;
+    const hasGarage = /\b(?:ibm|offshore) garage\b|\bgarage\b/.test(groupText);
+    const deliveryGroups = [];
+    if (/\bgarage\b/.test(groupText)) deliveryGroups.push("IBM Garage");
+    if (/\bbi\b|business intelligence/.test(groupText)) deliveryGroups.push("BI");
+    if (/data engineering/.test(groupText)) deliveryGroups.push("data engineering");
+    if (/data platform|platform teams?/.test(groupText)) deliveryGroups.push("platform delivery");
+    if (/\bcloud\b|ibm cloud/.test(groupText)) deliveryGroups.push("cloud");
+    const groups = [...new Set(deliveryGroups)].slice(0, 4);
+    if (!hasGarage || groups.length < 2) return null;
+
+    const actions = [];
+    if (/overs(?:aw|ee|ees|ight)|coordinat(?:e|ed|ing)|orchestrat(?:e|ed|ing)|manag(?:e|ed|ing|es).{0,120}(?:multiple|garage|teams)/.test(actionText)) {
+      actions.push("I coordinated delivery across IBM Garage and the other IBM delivery teams");
+    }
+    if (/dependency|governance|stakeholder engagement|strategic alignment/.test(actionText)) {
+      actions.push("aligned dependencies, governance, and stakeholders across the groups");
+    }
+    if (!actions.length) return null;
+    return {
+      elaboration: `${title} required coordinated delivery across ${groups.join(", ")}.`,
+      actions: `${actions.join(" and ")}.`,
+    };
+  }
+
+  if (key === "ce") {
+    const conditions = [];
+    if (/stakeholder change/.test(t)) conditions.push("stakeholder changes");
+    if (/lack of relationship with new stakeholders|relationship challenge|low trust/.test(t)) conditions.push("limited relationships with new stakeholders");
+    if (/insourcing focus/.test(t)) conditions.push("an increased insourcing focus");
+    const budget = t.match(/(\d{1,2})%\s*budget reduction/);
+    if (budget) conditions.push(`a ${budget[1]}% budget reduction`);
+    if (/troubled (?:history|delivery)|weak client commitment/.test(t)) conditions.push("documented client commitment or delivery challenges");
+    if (conditions.length < 2) return null;
+    const actions = [];
+    if (/continuous stakeholder engagement|proactive stakeholder engagement/.test(t)) actions.push("I maintained continuous stakeholder engagement");
+    if (/proactive risk management/.test(t)) actions.push("proactively managed project risks");
+    if (/navigat(?:e|ed|ing).{0,80}stakeholder/.test(t)) actions.push("navigated stakeholder changes");
+    return {
+      elaboration: `${title} operated in a challenging client environment involving ${conditions.join(", ")}.`,
+      actions: actions.length ? `${actions.join(" and ")}.` : "",
+    };
+  }
+
+  if (key === "ct") {
+    const changes = [];
+    if (/decommission/.test(t)) changes.push("platform decommissioning");
+    if (/moderni[sz]/.test(t)) changes.push("modernization");
+    if (/upgrade/.test(t)) changes.push("platform upgrades");
+    if (/\bai\b|artificial intelligence|agentic ai|watson/.test(t)) changes.push("AI adoption");
+    if (/automation/.test(t)) changes.push("automation adoption");
+    if (!/client transformation|digital transformation|cloud transformation|operating model change|decommission|moderni[sz]|new ways of working/.test(t) || changes.length < 2) return null;
+
+    const actions = [];
+    const actionText = `${t} ${scopedRoleText}`;
+    if (/drove innovation|drives innovation|innovation programs/.test(actionText)) actions.push("I drove the innovation program");
+    if (/coordinat(?:e|ed|ing).{0,80}(?:decommission|upgrade)|steer(?:ed|ing).{0,80}(?:decommission|moderni[sz]|upgrade)/.test(actionText)) actions.push("coordinated decommissioning, modernization, and upgrade activities");
+    if (/stakeholder engagement/.test(actionText)) actions.push("aligned stakeholders around the transformation roadmap");
+    if (!actions.length) return null;
+    return {
+      elaboration: `${title} involved significant client transformation through ${[...new Set(changes)].slice(0, 4).join(", ")}.`,
+      actions: `${actions.join(" and ")}.`,
+    };
+  }
+
+  if (key === "cts") {
+    const risks = [];
+    if (/penalt(?:y|ies)|service credits?/.test(t)) risks.push("penalty or service-credit exposure");
+    if (/tightened.{0,40}sla|sla.{0,40}tightened/.test(t)) risks.push("tightened SLAs");
+    if (/new msa|revamped delivery per new msa/.test(t)) risks.push("delivery obligations under a new MSA");
+    if (/fixed price/.test(t)) risks.push("fixed-price delivery");
+    if (risks.length < 2) return null;
+
+    const actionText = `${t} ${scopedRoleText}`;
+    const actions = [];
+    if (/sla adherence|monitor(?:ing|ed).{0,50}(?:sla|incident)|ensur(?:e|ed|ing).{0,40}sla/.test(actionText)) actions.push("I maintained SLA governance and monitored delivery performance");
+    if (/proactive risk management|risk identification and mitigation|managed delivery risks/.test(actionText)) actions.push("proactively managed contractual delivery risks");
+    if (!actions.length) return null;
+    return {
+      elaboration: `${title} carried significant contract complexity through ${risks.join(" and ")}.`,
+      actions: `${actions.join(" and ")}.`,
+    };
+  }
+
+  // Other categories remain agent-proposed and evidence-gated until equally
+  // concrete, rubric-specific wording builders are implemented.
+  return null;
 }
 function getCFName(factorName) {
   const key = normaliseCFKey(factorName);
@@ -2648,6 +3499,50 @@ function toggleCFEdit(key) {
   window._cfState[key].editing = !window._cfState[key].editing;
   const gi = form.querySelectorAll(".micro-group").length + 1;
   renderComplexitySection(gi, Object.values(window._cfState).filter(c=>c.derived).length);
+  persistGapDraftSoon();
+}
+
+function mergeComplexityDraftState(derivedFactors, savedDraft, removedKeys) {
+  const removed = new Set(safeArr(removedKeys).map(normaliseCFKey).filter(Boolean));
+  const merged = {};
+
+  safeArr(derivedFactors).forEach(cf => {
+    const key = normaliseCFKey(cf?.factor || cf?.name || cf?.category);
+    if (!key || removed.has(key)) return;
+    merged[key] = {
+      factor: CF_NAME_MAP[key], name: CF_NAME_MAP[key],
+      elaboration: safeStr(cf.elaboration),
+      actions: safeStr(cf.actions),
+      derived: true, editing: false,
+    };
+  });
+
+  Object.entries(savedDraft || {}).forEach(([savedKey, saved]) => {
+    if (!saved || typeof saved !== "object") return;
+    const key = normaliseCFKey(savedKey) || normaliseCFKey(saved.factor || saved.name || saved.category);
+    if (!key || removed.has(key)) return;
+    const current = merged[key];
+    if (current) {
+      // Saved user wording overlays fresh detection; detection still owns the
+      // canonical category and its evidence-backed status.
+      merged[key] = {
+        ...current,
+        elaboration: safeStr(saved.elaboration) || current.elaboration,
+        actions: safeStr(saved.actions) || current.actions,
+        editing: Boolean(saved.editing),
+      };
+    } else {
+      // Preserve a factor the user added manually even when it was not derived.
+      merged[key] = {
+        factor: CF_NAME_MAP[key], name: CF_NAME_MAP[key],
+        elaboration: safeStr(saved.elaboration),
+        actions: safeStr(saved.actions),
+        derived: Boolean(saved.derived), editing: Boolean(saved.editing),
+      };
+    }
+  });
+
+  return merged;
 }
 
 function saveCFEdit(key) {
@@ -2657,16 +3552,23 @@ function saveCFEdit(key) {
   window._cfState[key].elaboration = elab;
   window._cfState[key].actions     = act;
   updateGateCheck();
+  persistGapDraftSoon();
 }
 
 function removeCF(key) {
   delete window._cfState[key];
+  const canonicalKey = normaliseCFKey(key);
+  if (canonicalKey && !S.complexityRemoved.includes(canonicalKey)) {
+    S.complexityRemoved.push(canonicalKey);
+  }
   const gi = form.querySelectorAll(".micro-group").length + 1;
   renderComplexitySection(gi, Object.values(window._cfState).filter(c=>c.derived).length);
+  persistGapDraftSoon();
 }
 
 function addCFFromChip(id, name) {
   if (window._cfState[id]) return; // already added
+  S.complexityRemoved = S.complexityRemoved.filter(key => key !== normaliseCFKey(id));
   window._cfState[id] = {
     factor: name, name: name,
     elaboration: "", actions: "",
@@ -2674,6 +3576,7 @@ function addCFFromChip(id, name) {
   };
   const gi = document.querySelectorAll(".micro-group").length + 1;
   renderComplexitySection(gi, Object.values(window._cfState).filter(c=>c.derived).length);
+  persistGapDraftSoon();
   // Scroll to new card and focus
   setTimeout(() => {
     document.getElementById(`cfc_${id}`)?.scrollIntoView({behavior:"smooth", block:"center"});
@@ -2701,6 +3604,11 @@ function getGroupJoined(groupId, fallback = "") {
   return values.length ? values.join(" | ") : fallback;
 }
 
+function getPromptValue(groupId, fieldKey) {
+  const safeKey = String(fieldKey || "").replace(/[^a-z0-9_-]+/gi, "_");
+  return v(`mp_${groupId}_${safeKey}`);
+}
+
 function updateGateCheck() {
   const ff     = S.agentAnalysis?.filled_fields || {};
   const cfCount = Object.keys(window._cfState||{}).length;
@@ -2708,7 +3616,7 @@ function updateGateCheck() {
   const scope   = getGroupJoined("candidate_scope", safeStr(ff.scopeAndResponsibilities) || "");
   const fin     = getGroupJoined("financials", safeStr(ff.revenueActual) || "");
   const outcome = getGroupJoined("outcomes", safeStr(ff.projectOutcomes) || "");
-  const leadership = getGroupJoined("leadership", "");
+  const leadership = getGroupJoined("leadership", "") || Object.values(ff.leadershipBehaviors || ff.leadership_behaviors || {}).filter(hasGapValue).join(" ");
 
   const checks = [
     {label:"Candidate scope described",      pass:scope.length>30,                    icon:"📄"},
@@ -2749,38 +3657,71 @@ function validateAndGenerate() {
 function collectAnswers() {
   const ff = S.agentAnalysis?.filled_fields || {};
   const ans = {};
-  const scopeVals = getGroupValues("candidate_scope");
-  const financialVals = getGroupValues("financials");
-  const outcomeVals = getGroupValues("outcomes");
   const leadershipVals = getGroupValues("leadership");
 
-  ans.candidateName = v("mp_basics_0") || ff.candidateName;
-  ans.email         = v("mp_basics_1") || ff.email;
-  ans.serviceLine   = v("mp_basics_2") || ff.serviceLine;
-  ans.practice      = v("mp_basics_3") || ff.practice;
+  ans.candidateName = getPromptValue("basics", "candidateName") || ff.candidateName;
+  ans.email         = getPromptValue("basics", "email") || ff.email;
+  ans.market        = getPromptValue("basics", "market") || ff.market;
+  ans.serviceLine   = getPromptValue("basics", "serviceLine") || ff.serviceLine;
+  ans.practice      = getPromptValue("basics", "practice") || ff.practice;
 
-  ans.tcvTotal   = v("mp_program_basics_0") || ff.tcvTotal;
-  ans.tcvManaged = v("mp_program_basics_1") || ff.tcvManaged;
-  ans.startDate  = v("mp_program_basics_2") || ff.startDate;
-  ans.endDate    = v("mp_program_basics_3") || ff.endDate;
-  ans.fteRaw     = v("mp_program_basics_4") || ff.fteTotal;
+  ans.tcvTotal   = getPromptValue("program_basics", "tcvTotal") || ff.tcvTotal;
+  ans.tcvManaged = getPromptValue("program_basics", "tcvManaged") || ff.tcvManaged;
+  ans.ippfContractIds = getPromptValue("program_basics", "ippfContractIds") || ff.ippfContractIds;
+  ans.startDate  = getPromptValue("program_basics", "startDate") || ff.startDate;
+  ans.endDate    = getPromptValue("program_basics", "endDate") || ff.endDate;
+  ans.fteRaw     = safeStr(getPromptValue("program_basics", "fteTotal") || ff.fteTotal);
 
-  ans.program_goal        = scopeVals[0] || "";
-  ans.candidate_scope     = scopeVals[1] || scopeVals[0] || "";
-  ans.candidate_challenge = scopeVals[2] || "";
+  ans.program_goal        = getPromptValue("candidate_scope", "program_goal") || "";
+  ans.candidate_scope     = getPromptValue("candidate_scope", "candidate_scope") || "";
+  ans.candidate_challenge = getPromptValue("candidate_scope", "candidate_challenge") || "";
 
-  ans.financial_summary  = financialVals.join(" | ");
-  ans.financial_variance = financialVals[1] || "";
-  ans.financial_system   = financialVals[2] || ff.financialManagementSystem || "";
+  ans.endToEndResponsibility = getPromptValue("governance", "endToEndResponsibility") || ff.endToEndResponsibility;
+  ans.commercialConstruct = getPromptValue("governance", "commercialConstruct") || ff.commercialConstruct;
+  ans.riskReward = getPromptValue("governance", "riskReward") || ff.riskReward;
+  ans.genAIExperience = getPromptValue("governance", "genAIExperience") || ff.genAIExperience;
+  ans.deliveryModel = getPromptValue("solution_details", "deliveryModel") || ff.deliveryModel;
+  ans.solutionTechnology = getPromptValue("solution_details", "solutionTechnology") || ff.solutionTechnology;
+  ans.technology = getPromptValue("solution_details", "technology") || ff.technology;
 
-  ans.outcome_milestones   = outcomeVals[0] || "";
-  ans.outcome_csat         = outcomeVals[1] || "";
-  ans.outcome_value        = outcomeVals[2] || "";
-  ans.outcome_recognition  = outcomeVals[3] || "";
+  const phaseBase = Array.isArray(ff.phases) && ff.phases.length
+    ? ff.phases.map(phase => typeof phase === "object" && phase ? {...phase} : {})
+    : [{ fromDate:ff.startDate, toDate:ff.endDate }];
+  let phaseEdited = false;
+  for (let index = 0; index < (window._phaseGapCount || 0); index++) {
+    [["name","name"],["fromDate","fromDate"],["toDate","toDate"],["description","description"]].forEach(([answerKey, field]) => {
+      const value = getPromptValue("phases", `phase${index}_${answerKey}`);
+      if (hasGapValue(value)) {
+        phaseBase[index] = phaseBase[index] || {};
+        phaseBase[index][field] = value;
+        phaseEdited = true;
+      }
+    });
+  }
+  if (phaseEdited) ans.phases = phaseBase;
 
-  ans.leadership_star1 = leadershipVals[0] || "";
-  ans.leadership_star2 = leadershipVals[1] || "";
-  ans.leadership_star3 = leadershipVals[2] || "";
+  const deliveryFields = ["deliveryType", ...Object.values(DELIVERY_REQUIREMENT_FIELDS).flat().map(([key]) => key)];
+  deliveryFields.forEach(key => {
+    const value = getPromptValue("service_line", key);
+    if (hasGapValue(value)) {
+      ans[key] = value;
+      if (key === "deliveryType") ans.deliveryTypeConfirmed = true;
+    }
+  });
+
+  ans.financial_summary  = getPromptValue("financials", "financial_summary") || getPromptValue("financials", "financialBaseline") || "";
+  ans.financial_variance = getPromptValue("financials", "varianceReason") || "";
+  ans.financial_system   = getPromptValue("financials", "financialManagementSystem") || ff.financialManagementSystem || "";
+
+  ans.outcome_milestones   = getPromptValue("outcomes", "outcome_milestones") || "";
+  ans.outcome_csat         = getPromptValue("outcomes", "outcome_csat") || "";
+  ans.outcome_value        = getPromptValue("outcomes", "outcome_value") || "";
+  ans.outcome_recognition  = getPromptValue("outcomes", "outcome_recognition") || "";
+
+  ans.leadershipBehaviors = {};
+  (window._leadershipGapKeys || []).forEach((key, index) => {
+    if (hasGapValue(leadershipVals[index])) ans.leadershipBehaviors[key] = leadershipVals[index];
+  });
 
   // Complexity — read from _cfState (AI-derived + candidate-added/edited)
   // Fall back to agent analysis filled_fields if user hasn't interacted with the UI
@@ -2799,6 +3740,76 @@ function collectAnswers() {
     .filter(c => c.factor);
 
   return ans;
+}
+
+function buildAnswerBackedFields(analyzedFields, answers) {
+  const direct = {};
+  const map = {
+    candidateName:"candidateName", email:"email", market:"market", serviceLine:"serviceLine", practice:"practice",
+    tcvTotal:"tcvTotal", tcvManaged:"tcvManaged", startDate:"startDate", endDate:"endDate",
+    ippfContractIds:"ippfContractIds", endToEndResponsibility:"endToEndResponsibility",
+    commercialConstruct:"commercialConstruct", riskReward:"riskReward", genAIExperience:"genAIExperience",
+    deliveryModel:"deliveryModel", solutionTechnology:"solutionTechnology", technology:"technology",
+    deliveryType:"deliveryType",
+    deliveryTypeConfirmed:"deliveryTypeConfirmed",
+    aoMaintainRunService:"aoMaintainRunService", aoManagedServiceTypes:"aoManagedServiceTypes",
+    hcdLearningPlan:"hcdLearningPlan", hcdDeliveredOfferings:"hcdDeliveredOfferings",
+    hcdEcosystemCollaboration:"hcdEcosystemCollaboration", hcdGenAiFoundation:"hcdGenAiFoundation",
+    sapPhasesOfDelivery:"sapPhasesOfDelivery", sapMethods:"sapMethods",
+    sapIndustryCertification:"sapIndustryCertification", sapEducation:"sapEducation",
+    sapGiveBack:"sapGiveBack", sapFteManaged:"sapFteManaged",
+    sapGenAiProductivitySolutions:"sapGenAiProductivitySolutions", sapCleanCoreSolution:"sapCleanCoreSolution",
+    financial_system:"financialManagementSystem", outcome_recognition:"otherOutcomes",
+  };
+  Object.entries(map).forEach(([answerKey, fieldKey]) => {
+    if (isMeaningfulAgentValue(answers?.[answerKey])) direct[fieldKey] = answers[answerKey];
+  });
+
+  if (isMeaningfulAgentValue(answers?.fteRaw)) {
+    Object.assign(direct, parseFteAnswer(answers.fteRaw));
+  }
+  if (Array.isArray(answers?.phases) && answers.phases.length) direct.phases = answers.phases;
+
+  const scope = [answers?.program_goal, answers?.candidate_scope, answers?.candidate_challenge]
+    .filter(isMeaningfulAgentValue);
+  if (scope.length) direct.scopeAndResponsibilities = scope.join("\n\n");
+
+  if (isMeaningfulAgentValue(answers?.financial_summary)) {
+    direct.financialBaseline = answers.financial_summary;
+  }
+  if (isMeaningfulAgentValue(answers?.financial_variance)) {
+    direct.financialVariance = answers.financial_variance;
+    direct.varianceReason = answers.financial_variance;
+  }
+
+  const outcomes = [answers?.outcome_milestones, answers?.outcome_csat, answers?.outcome_value]
+    .filter(isMeaningfulAgentValue);
+  if (outcomes.length) direct.projectOutcomes = outcomes.join(". ");
+
+  const leadership = {};
+  if (answers?.leadershipBehaviors && typeof answers.leadershipBehaviors === "object") {
+    Object.entries(answers.leadershipBehaviors).forEach(([key, value]) => {
+      if (isMeaningfulAgentValue(value)) leadership[key] = value;
+    });
+  }
+  if (Object.keys(leadership).length) direct.leadershipBehaviors = leadership;
+
+  return mergePreservingAgentFields(analyzedFields || {}, direct);
+}
+
+function parseFteAnswer(value) {
+  const raw = safeStr(value).trim();
+  if (!raw) return {};
+  const total = raw.match(/^(\d+)/);
+  const onshore = raw.match(/(\d+)\s*onshore/i);
+  const offshore = raw.match(/(\d+)\s*offshore/i);
+  const contract = raw.match(/(\d+)\s*contract/i);
+  return {
+    ...(total ? { fteTotal: total[1] } : {}),
+    ...(onshore ? { fteOnshore: onshore[1] } : {}),
+    ...(offshore ? { fteOffshore: offshore[1] } : {}),
+    ...(contract ? { fteContract: contract[1] } : {}),
+  };
 }
 
 
@@ -2909,12 +3920,25 @@ async function runComplete() {
     clearInterval(tick); prog.style.width="100%"; prog.classList.add("complete");
     setConn("connected","Agentic Studio — Connected");
     addStepLog("completeLog",`✅ Draft complete — quality: ${result.draft_quality_score||0}%`,"success");
-    if (!result.filled_fields) result.filled_fields = {};
-    result.filled_fields.complexityFactors = mergeComplexityFactors(
-      result.filled_fields.complexityFactors,
-      answers.complexityFactors,
-      S.agentAnalysis?.filled_fields?.complexityFactors
+    const analyzedFields = S.agentAnalysis?.filled_fields || {};
+    const answerBackedFields = buildAnswerBackedFields(analyzedFields, answers);
+    const completedFields = result.filled_fields || {};
+    const fieldMergeSummary = summarizeAgentFieldMerge(answerBackedFields, completedFields);
+    result.filled_fields = mergePreservingAgentFields(answerBackedFields, completedFields);
+    result.filled_fields.leadershipBehaviors = canonicalLeadership(
+      result.filled_fields.leadershipBehaviors || result.filled_fields.leadership_behaviors || {}
     );
+    result.filled_fields.complexityFactors = mergeComplexityFactors(
+      completedFields.complexityFactors,
+      answers.complexityFactors,
+      analyzedFields.complexityFactors
+    );
+    console.info("CPM field preservation pipeline", {
+      ...fieldMergeSummary,
+      final: Object.keys(result.filled_fields),
+      userEditedControls: Object.keys(S.gapDraftSources).filter(id => S.gapDraftSources[id] === "user"),
+      autofilledControls: Object.keys(S.gapDraftSources).filter(id => S.gapDraftSources[id] === "autofill"),
+    });
     S.finalData=result; saveSession(); markDone(5); markDone(6);
     await delay(600); renderScoring(result);
   } catch(err) {
@@ -3029,13 +4053,20 @@ function renderScoring(result) {
 function renderReview(result) {
   unlock(7); goTo(8);
   const d  = result.filled_fields||result;
-  const lb = d.leadershipBehaviors||{};
+  const lb = canonicalLeadership(d.leadershipBehaviors || d.leadership_behaviors || {});
+  d.leadershipBehaviors = lb;
   const cf = Array.isArray(d.complexityFactors)?d.complexityFactors:[];
 
   // Warnings / quality banner
+  const warnings = (Array.isArray(result.warnings) ? result.warnings : [result.warnings])
+    .map(w => safeStr(w).trim())
+    .filter(w => w && !/^(null|none|n\/?a|undefined)$/i.test(w));
+  const safeWarning = value => value.replace(/[&<>"']/g, char => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[char]);
   document.getElementById("warningsBlock").innerHTML =
-    (result.warnings||[]).length
-      ? (result.warnings||[]).map(w=>`<div class="cds-notification cds-notification-warning"><span class="notif-icon">⚠</span><div class="notif-body">${w}</div></div>`).join("")
+    warnings.length
+      ? warnings.map(w=>`<div class="cds-notification cds-notification-warning"><span class="notif-icon">⚠</span><div class="notif-body">${safeWarning(w)}</div></div>`).join("")
       : `<div class="cds-notification cds-notification-success"><span class="notif-icon">✓</span><div class="notif-body">
           Quality: <strong>${result.draft_quality_score||"—"}%</strong> — ${result.draft_quality_note||"Ready to export."}
          </div></div>`;
@@ -3180,7 +4211,7 @@ async function exportDoc() {
     el.innerHTML=`<div class="cds-notification cds-notification-success">
       <span class="notif-icon">✓</span>
       <div class="notif-body">
-        <strong>Document saved successfully</strong><br>
+        <strong>Document downloaded successfully</strong><br>
         ${res.filePath}
         <div style="margin-top:var(--s3);display:flex;gap:var(--s3)">
           <button class="cds-btn cds-btn-primary" onclick="window.cpmAPI?.openFile('${res.filePath.replace(/\\/g,'\\\\')}')">Open Document</button>
@@ -3197,13 +4228,12 @@ async function exportDoc() {
 function startPackage2() {
   S.package2Mode = true;
   S.selectedProject = null;
-  S.agentAnalysis = null;
-  S.finalData = null;
-  clearSession();
+  resetActiveProjectWorkflow();
   [2,3,4,5,6,7,8].forEach(n=>{
     const b=document.getElementById(`nav${n}`);
     if(b){ b.classList.remove("done","active"); b.classList.add("locked"); b.onclick=null; }
   });
+  saveSession();
   addLog("info","Starting Package 2 — same documents, new program selection");
   renderProjectSelection({ projects:S.detectedProjects, recommendation:null, recommendation_reason:"" });
 }
@@ -3314,10 +4344,7 @@ function mockComplete(ff, answers) {
 
   // FTE parsing
   if (answers.fteRaw) {
-    const tot=answers.fteRaw.match(/^(\d+)/), on=answers.fteRaw.match(/(\d+)\s*onshore/i);
-    const off=answers.fteRaw.match(/(\d+)\s*offshore/i), con=answers.fteRaw.match(/(\d+)\s*contract/i);
-    if (tot) m.fteTotal=tot[1]; if (on) m.fteOnshore=on[1];
-    if (off) m.fteOffshore=off[1]; if (con) m.fteContract=con[1];
+    Object.assign(m, parseFteAnswer(answers.fteRaw));
   }
 
   // Scope — combine micro-prompts
@@ -3325,7 +4352,7 @@ function mockComplete(ff, answers) {
   if (scopeParts.length) m.scopeAndResponsibilities = scopeParts.join("\n\n");
 
   // Financial parsing
-  const fin = answers.financial_summary || "";
+  const fin = safeStr(answers.financial_summary);
   if (fin) {
     m.financialBaseline = fin;
     const rev=fin.match(/revenue[\s]*\$?([\d.]+)/i), cst=fin.match(/cost[\s]*\$?([\d.]+)/i);
@@ -3346,21 +4373,11 @@ function mockComplete(ff, answers) {
     m.complexityFactors = answers.complexityFactors.filter(c=>c.elaboration||c.actions);
   }
 
-  // Leadership — map 3 examples to 9 behaviours
-  const s1=answers.leadership_star1||"", s2=answers.leadership_star2||"", s3=answers.leadership_star3||"";
-  if (s1||s2) {
-    m.leadershipBehaviors = {
-      customerRelationships: s1||"Built and maintained trusted client relationships through transparent communication and regular steering reviews.",
-      embracingChange: s2.includes("change")||s2.includes("adapt")?s2:"Adapted delivery approach to evolving client requirements, maintaining team focus and momentum.",
-      negotiation: s2.includes("scope")||s2.includes("contract")||s2.includes("negotiat")?s2:"Led scope and change request discussions, protecting IBM commitments while accommodating justified client changes.",
-      communicationSkills: `Established clear cadence — weekly status, sprint ceremonies and monthly steering. ${s1.split(".")[0]||"Maintained transparency with all stakeholders."}`,
-      problemSolving: s2||"Applied root-cause analysis to resolve critical delivery risks and dependency bottlenecks.",
-      collaboration: "Coordinated across IBM delivery squads, client IT and business teams for integrated program outcomes.",
-      mentoring: s3||"Mentored junior PMs and squad leads in agile delivery, client engagement and financial management.",
-      delegation: `Delegated workstream ownership to squad leads across ${m.fteTotal||"the"} FTE team, maintaining clear accountability while empowering team decisions.`,
-      leadership: `Set clear delivery vision, removed blockers and sustained team engagement. ${s1?s1.split(".")[0]+".":""}`.trim(),
-    };
-  }
+  // Offline fallback preserves only evidence-backed leadership already extracted or entered.
+  m.leadershipBehaviors = canonicalLeadership({
+    ...(m.leadershipBehaviors || m.leadership_behaviors || {}),
+    ...(answers.leadershipBehaviors || {}),
+  });
 
   // Phases
   if (!m.phases||!m.phases.length) {

@@ -1,3 +1,7 @@
+const { normalizeLeadershipBehaviors } = require("./leadershipNormalizer");
+const { normalizeExportData } = require("./exportValidator");
+const { inferDeliveryType } = require("./deliveryRequirements");
+
 /**
  * templateFiller.js — v5
  *
@@ -103,7 +107,39 @@
 const fs     = require("fs");
 const AdmZip = require("adm-zip");
 
+const WORKFLOW_FIELD_TOKEN_MAP = Object.freeze({
+  candidateName:[2], email:[3], market:[4], serviceLine:[5,9,30], practice:[6],
+  clientName:[7,20,41], programTitle:[8,22,23,50,127,128], owningServiceLine:[9,30],
+  ippfContractIds:[10,24,25], isComplex:[11,31,32], primaryRole:[12,33,34],
+  tcvTotal:[13,35], tcvManaged:[36], startDate:[14,26,27,51,52,130],
+  endDate:[15,28,29,51,53,131], fteTotal:[16,37,38,129], fteOnshore:[17,39],
+  fteOffshore:[18,39], fteContract:[19,39], managerName:[21,42], managerEmail:[21],
+  overallProgramTitle:[22,128], profileProjectName:[23,127], orgStructure:[40],
+  phases:[50,51,52,53,54,63,64,65,66,67,68,69,70,71,72],
+  deliveryModel:[58], solutionTechnology:[59,60], technology:[60],
+  program_goal:[54], project_scope:[54], candidate_scope:[56,74,75],
+  scopeAndResponsibilities:[54,56,74,75], financialBaseline:[149], financial_summary:[149],
+  financialVariance:[149], financial_variance:[149], financial_performance:[149],
+  financialManagementSystem:[150], financial_system:[150], financialManagementNarrative:[150],
+  revenueOriginal:[133], revenuePlanned:[133,134], revenueApproved:[134], revenueAtJoin:[135], revenueActual:[136],
+  costOriginal:[137], costPlanned:[137,138], costApproved:[138], costAtJoin:[139], costActual:[140],
+  gpOriginal:[141], gpPlanned:[141,142], gpApproved:[142], gpAtJoin:[143], gpActual:[144],
+  gpPercentOriginal:[145], gpPercentPlanned:[145,146], gpPercentApproved:[146], gpPercentAtJoin:[147], gpPercent:[148],
+  variancePercent:[132], vacPercent:[132], varianceReason:[149], varianceManagement:[150],
+  commercialConstruct:[60,151], riskReward:[152], complexityFactors:[109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124],
+  complexity_factors:[109,111,113,115,117,119,121,123], projectOutcomes:[125],
+  outcome_milestones:[125], contractualDeliverables:[125], lessonsLearned:[125],
+  otherOutcomes:[126], outcome_csat:[126], outcome_value:[126], outcome_recognition:[126],
+  penalties:[153], contractNotes:[153], ippfEvidenceNotes:[154], evidenceNotes:[154],
+  deliveryType:[76,79,84],
+  aoMaintainRunService:[77], aoManagedServiceTypes:[78],
+  hcdLearningPlan:[80], hcdDeliveredOfferings:[81], hcdEcosystemCollaboration:[82], hcdGenAiFoundation:[83],
+  sapPhasesOfDelivery:[85], sapMethods:[86,93], sapIndustryCertification:[87,94], sapEducation:[88,95],
+  sapGiveBack:[89,96], sapFteManaged:[90,97], sapGenAiProductivitySolutions:[91,98], sapCleanCoreSolution:[92,99],
+});
+
 async function fillTemplate(data, templatePath, outputPath) {
+  data = normalizeExportData(data);
   // Pass a buffer rather than a path so adm-zip never tries to open the file
   // itself — important when the path is inside an Electron .asar archive.
   const zip      = new AdmZip(fs.readFileSync(templatePath));
@@ -129,6 +165,13 @@ async function fillTemplate(data, templatePath, outputPath) {
     idx++;
     return sanitise(String(val || ""));
   });
+  if (idx !== R.length) {
+    throw new Error(`Template contract mismatch: expected ${R.length} fields but found ${idx}.`);
+  }
+  const firstPhase = Array.isArray(data.phases) && data.phases[0] && typeof data.phases[0] === "object"
+    ? data.phases[0]
+    : {};
+  xml = fillEmptyPhaseNameCell(xml, firstPhase.name || data.programTitle || "Full Delivery");
   console.log(`Pass 2: ${idx} tokens replaced`);
 
   // Pass 3 — strip remaining guidance/example/SAP placeholder text
@@ -158,100 +201,226 @@ async function fillTemplate(data, templatePath, outputPath) {
   zip.writeZip(outputPath);
 
   const rem = (xml.match(/&lt;complete&gt;/gi) || []).length;
+  if (rem) throw new Error(`Generated document still contains ${rem} unfilled template field(s).`);
   console.log(`✅ Done — ${rem} tokens remaining unfilled`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 function buildReplacements(d) {
-  const lb = d.leadershipBehaviors || {};
-  const cf = Array.isArray(d.complexityFactors) ? d.complexityFactors : [];
+  d = normalizeExportData(d);
+  const lb = normalizeLeadershipBehaviors(d.leadershipBehaviors || d.leadership_behaviors || {});
+  const rawCf = Array.isArray(d.complexityFactors) ? d.complexityFactors : [];
 
   const NV = "Not available";
   const na = "Not applicable to this profile.";
-
-  // Find a complexity factor by keyword match.
-  // Primary: match against factor/name field.
-  // Secondary: match against elaboration+actions text (catches unnamed factors).
-  const findCF = (...keys) => {
-    const byName = cf.find(c => {
-      const n = (c.factor || c.name || "").toLowerCase();
-      return keys.some(k => n.includes(k));
-    });
-    if (byName) return byName;
-    return cf.find(c => {
-      const body = ((c.elaboration||"")+" "+(c.actions||"")).toLowerCase();
-      return keys.some(k => body.includes(k));
-    }) || {};
+  const valueText = value => {
+    if (value == null) return "";
+    if (Array.isArray(value)) return value.map(valueText).filter(Boolean).join(", ");
+    return String(value).trim();
   };
-
-  // Find a leadership behaviour by keyword-matching across all lb keys.
-  // Agent may use keys like Client_focus, Win_as_a_team, Negotiation_and_influence, etc.
-  // Strip underscores/spaces before comparing so "clientfocus" matches "client".
-  const lbStr = (val) => {
-    if (!val) return null;
-    if (typeof val === "string") return val.trim() || null;
-    return (val.text || val.description || val.summary || JSON.stringify(val)) || null;
+  const joinSections = sections => {
+    const seen = [];
+    const comparable = value => value.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+    const overlaps = value => {
+      const normalized = comparable(value);
+      if (!normalized) return true;
+      return seen.some(previous => {
+        if (previous === normalized || previous.includes(normalized) || normalized.includes(previous)) return true;
+        const left = new Set(previous.split(" ").filter(word => word.length > 3));
+        const right = new Set(normalized.split(" ").filter(word => word.length > 3));
+        if (!left.size || !right.size) return false;
+        const common = [...left].filter(word => right.has(word)).length;
+        return common / Math.min(left.size, right.size) >= 0.8;
+      });
+    };
+    return sections.flatMap(([label, value]) => {
+      const text = valueText(value);
+      if (!text || overlaps(text)) return [];
+      seen.push(comparable(text));
+      return [`${label}: ${text}`];
+    }).join("\n\n") || NV;
   };
-  const findLB = (...keywords) => {
-    // First pass: match by key name
-    for (const key of Object.keys(lb)) {
-      const norm = key.toLowerCase().replace(/[_\s-]+/g, "");
-      if (keywords.some(kw => norm.includes(kw.replace(/[_\s-]+/g, "")))) {
-        const v = lbStr(lb[key]);
-        if (v) return v;
-      }
+  const contractIds = valueText(d.ippfContractIds) || NV;
+  const yesNo = value => {
+    if (value === true) return "Yes";
+    if (value === false) return "No";
+    const text = valueText(value);
+    if (/^true$/i.test(text)) return "Yes";
+    if (/^false$/i.test(text)) return "No";
+    if (/^(?:yes\b|i (?:own|owned|have|had|hold|held|lead|led|manage|managed)\b.*\bend[- ]to[- ]end\b)/i.test(text)) return "Yes";
+    if (/^no\b/i.test(text)) return "No";
+    return text || NV;
+  };
+  const money = value => {
+    const text = valueText(value);
+    if (!text) return NV;
+    return /^(?:\$|usd\b)/i.test(text) ? text : `$${text}`;
+  };
+  const categoryKey = value => {
+    const text = valueText(value).toLowerCase();
+    if (/first[- ]of[- ](?:a|its|the)[- ]kind|foak/.test(text)) return "foak";
+    if (/complex systems integration|\bcsi\b|integration.*systems|systems.*integration|deep integration/.test(text)) return "csi";
+    if (/cross[- ]?brand|multi[- ]lob/.test(text)) return "cbdm";
+    if (/project delivery/.test(text)) return "pd";
+    if (/client environment/.test(text)) return "ce";
+    if (/client transformation/.test(text)) return "ct";
+    if (/contract terms|contract structure/.test(text)) return "cts";
+    if (/inclusion by|quality.*sdl|partner\/ap/.test(text)) return "ide";
+    return "";
+  };
+  const summaryForCategory = key => {
+    const summary = valueText(d.complexity_factors);
+    if (!summary) return "";
+    const parts = summary.split(/(?<=[.!?;])\s+/).filter(Boolean);
+    const terms = {
+      foak:[/first[- ]of[- ]a[- ]kind|foak/i], csi:[/complex systems integration|integrat/i],
+      cbdm:[/cross[- ]?brand|multi[- ]bundle|multiple ibm/i], pd:[/project delivery|fte|delivery scale/i],
+      ce:[/client environment|client.*challeng|stakeholder|insourcing|budget reduction/i],
+      ct:[/client transformation|moderni[sz]|decommission|ai adoption/i],
+      cts:[/contract terms|commercial|fixed price|msa|sla/i], ide:[/inclusion|quality|sdl|partner\/ap/i],
+    }[key] || [];
+    return parts.filter(part => terms.some(term => term.test(part))).join(" ");
+  };
+  const cf = rawCf.map(item => {
+    if (typeof item === "string") {
+      const key = categoryKey(item);
+      return { factor:item, elaboration:summaryForCategory(key), actions:"" };
     }
-    // Second pass: match by value content (agent embeds category label in the text)
-    for (const key of Object.keys(lb)) {
-      const v = lbStr(lb[key]);
-      if (!v) continue;
-      const vLow = v.toLowerCase();
-      if (keywords.some(kw => vLow.includes(kw.replace(/[_\s-]+/g, "")))) return v;
-    }
-    return NV;
-  };
+    if (!item || typeof item !== "object") return {};
+    const factor = item.factor || item.name || item.category || "";
+    const key = categoryKey(factor || `${valueText(item.elaboration || item.description)} ${valueText(item.actions || item.mitigations)}`);
+    return {
+      ...item,
+      factor,
+      elaboration:item.elaboration || item.description || summaryForCategory(key),
+      actions:item.actions || item.mitigations || "",
+    };
+  });
 
-  const foak = findCF("first","foak");
-  const csi  = findCF("integrat","csi","system","interface","migration");
-  const cbdm = findCF("cross","brand","multi-lob","watson","cloud","consulting");
-  const pd   = findCF("project del","delivery");
-  const ce   = findCF("client env","environ","psu","regulat");
-  const ct   = findCF("transform","change");
-  const cts  = findCF("contract","term","structure","commercial","cts","pcr","penalt");
-  const ide  = findCF("inclusion","quality","sdl","partner","excellence","ide");
+  const factorsByCategory = Object.fromEntries(cf.map(factor => [
+    categoryKey(factor.factor || factor.name || `${valueText(factor.elaboration)} ${valueText(factor.actions)}`),
+    factor,
+  ]).filter(([key]) => key));
+  const foak = factorsByCategory.foak || {};
+  const csi  = factorsByCategory.csi  || {};
+  const cbdm = factorsByCategory.cbdm || {};
+  const pd   = factorsByCategory.pd   || {};
+  const ce   = factorsByCategory.ce   || {};
+  const ct   = factorsByCategory.ct   || {};
+  const cts  = factorsByCategory.cts  || {};
+  const ide  = factorsByCategory.ide  || {};
 
   // Financial — use null-check (not falsy ||) so 0 is kept, not replaced with NV
   const fin = (v) => (v != null && v !== "") ? v : NV;
-  const revPlanned  = fin(d.revenuePlanned);
+  const revOriginal = fin(d.revenueOriginal ?? d.revenuePlanned);
+  const revApproved = fin(d.revenueApproved ?? d.revenuePlanned);
+  const revAtJoin   = fin(d.revenueAtJoin);
   const revActual   = fin(d.revenueActual);
-  const costPlanned = fin(d.costPlanned);
-  const costActual  = fin(d.costActual);
-  const gpPlanned   = fin(d.gpPlanned);
-  const gpActual    = fin(d.gpActual);
-  const gpPctPlan   = fin(d.gpPercentPlanned);
-  const gpPctAct    = fin(d.gpPercent);
+  const costOriginal = fin(d.costOriginal ?? d.costPlanned);
+  const costApproved = fin(d.costApproved ?? d.costPlanned);
+  const costAtJoin   = fin(d.costAtJoin);
+  const costActual   = fin(d.costActual);
+  const gpOriginal = fin(d.gpOriginal ?? d.gpPlanned);
+  const gpApproved = fin(d.gpApproved ?? d.gpPlanned);
+  const gpAtJoin   = fin(d.gpAtJoin);
+  const gpActual   = fin(d.gpActual);
+  const gpPctOriginal = fin(d.gpPercentOriginal ?? d.gpPercentPlanned);
+  const gpPctApproved = fin(d.gpPercentApproved ?? d.gpPercentPlanned);
+  const gpPctAtJoin   = fin(d.gpPercentAtJoin);
+  const gpPctAct      = fin(d.gpPercent);
 
-  const varR    = d.varianceReason     || "Delivered within approved price case parameters.";
-  const varM    = d.varianceManagement || "Active financial monitoring through IBM IPPF with regular EAC reviews.";
-  const comm    = d.commercialConstruct|| "Services-based contract with milestone-linked deliverables.";
-  const rr      = d.riskReward         || "Standard IBM contract — no risk/reward arrangement.";
-  const finBase = d.financialBaseline  || `TCV: ${d.tcvTotal||NV} | Managed: ${d.tcvManaged||NV}`;
+  const financialBaselineNarrative = joinSections([
+    ["Financial baseline", d.financialBaseline],
+    ["Financial summary", d.financial_summary],
+  ]);
+  const financialPerformanceNarrative = joinSections([
+    ["Financial performance", d.financial_performance],
+    ["Variance against baseline", d.financialVariance],
+    ["Variance detail", d.financial_variance],
+    ["Variance explanation", d.varianceReason],
+  ]);
+  const financialManagementNarrative = joinSections([
+    ["Financial management system", d.financialManagementSystem || d.financial_system],
+    ["Financial management approach", d.financialManagementNarrative],
+    ["Variance management", d.varianceManagement],
+  ]);
+  const varR = joinSections([
+    ["Approved baseline", financialBaselineNarrative === NV ? "" : financialBaselineNarrative],
+    ["Performance and variance", financialPerformanceNarrative === NV ? "" : financialPerformanceNarrative],
+  ]);
+  const varM = financialManagementNarrative;
+  const comm = d.commercialConstruct || NV;
+  const rr = d.riskReward || NV;
 
   // Normalise phase — agent may return phases as strings, objects, or primitives
   const normPhase = (p) => {
     if (!p) return {};
     if (typeof p === "string") return { name: p, description: p };
     if (typeof p !== "object") return {};  // guard: number/boolean/etc. → safe empty
-    return p;
+    return {
+      ...p,
+      name: p.name || p.phaseName || "",
+      duration: p.duration || "",
+      fromDate: p.fromDate || p.startDate || p.from || "",
+      toDate: p.toDate || p.endDate || p.to || "",
+      description: p.description || p.phaseDescription || "",
+      e2eResponsibility: p.e2eResponsibility || p.hasE2EResponsibility || "",
+      exactResponsibilities: p.exactResponsibilities || p.responsibilityBoundary || "",
+      scopeDescription: p.scopeDescription || p.scope || "",
+      deliveryModel: p.deliveryModel || p.delivery_model || "",
+      solution: p.solution || p.solutionTechnology || "",
+      technology: p.technology || p.technologyStack || p.solutionTechnology || "",
+      commercial: p.commercial || p.commercialContractDetails || "",
+      genAI: p.genAI || p.genAIExperience || "",
+    };
   };
-  const ph1 = normPhase(Array.isArray(d.phases) ? d.phases[0] : null);
-  const ph2 = normPhase(Array.isArray(d.phases) ? d.phases[1] : null);
-  const ph3 = normPhase(Array.isArray(d.phases) ? d.phases[2] : null);
+  const phases = Array.isArray(d.phases) ? d.phases.map(normPhase) : [];
+  const ph1 = phases[0] || {};
+  const ph2 = phases[1] || {};
+  const ph3 = phases[2] || {};
+  const phaseDuration = phase => phase.duration || [phase.fromDate, phase.toDate].filter(Boolean).join(" - ") || NV;
+  const extraPhases = phases.slice(3).map(phase => phase.description || phase.name).filter(Boolean);
+  const phase3Description = [ph3.description, ...extraPhases].filter(Boolean).join(" | ");
+  const projectContext = joinSections([
+    ["Program goal", d.program_goal],
+    ["Project scope", d.project_scope],
+  ]);
+  const candidateScope = valueText(d.candidate_scope) || valueText(d.scopeAndResponsibilities) || NV;
+  const e2eResponsibility = d.endToEndResponsibility
+    || ph1.e2eResponsibility
+    || (/end[- ]to[- ]end/i.test(valueText(d.scopeAndResponsibilities)) ? "Yes" : NV);
+  const e2eAnswer = yesNo(e2eResponsibility);
+  const exactResponsibilityBoundary = e2eAnswer === "No"
+    ? (ph1.exactResponsibilities || candidateScope)
+    : "Not applicable - end-to-end responsibility confirmed.";
+  const phase1Description = [
+    valueText(ph1.description),
+    projectContext === NV ? "" : `Program context: ${projectContext}`,
+  ].filter(Boolean).join("\n\n") || NV;
+  const scopeNarrative = joinSections([
+    ["Scope and responsibilities", d.scopeAndResponsibilities],
+    ["Candidate-owned scope", d.candidate_scope],
+  ]);
+  const orgNarrative = valueText(d.orgStructure) || NV;
+  const outcomesNarrative = joinSections([
+    ["Project outcomes", d.projectOutcomes],
+    ["Outcome milestones", d.outcome_milestones],
+    ["Contractual deliverables", d.contractualDeliverables],
+    ["Lessons learned", d.lessonsLearned],
+  ]);
+  const otherOutcomesNarrative = joinSections([
+    ["Other outcomes", d.otherOutcomes],
+    ["Client satisfaction", d.outcome_csat],
+    ["Business value", d.outcome_value],
+    ["Recognition", d.outcome_recognition],
+  ]);
 
   const fteOnshore  = d.fteOnshore  || NV;
   const fteOffshore = d.fteOffshore || NV;
   const fteContract = d.fteContract || NV;
   const fteSplit    = `Onshore: ${fteOnshore}  Offshore: ${fteOffshore}  Contract: ${fteContract}`;
+  const deliveryType = inferDeliveryType(d).type;
+  const applies = type => deliveryType === type ? "Yes" : na;
 
   return [
     /* 001 */ "Completed — CPM Application Assistant",
@@ -263,13 +432,13 @@ function buildReplacements(d) {
     /* 007 */ d.clientName           || NV,
     /* 008 */ d.programTitle         || NV,
     /* 009 */ d.owningServiceLine    || d.serviceLine || NV,
-    /* 010 */ d.ippfContractIds      || NV,
-    /* 011 */ d.isComplex            || "Yes",
+    /* 010 */ contractIds,
+    /* 011 */ yesNo(d.isComplex),
     /* 012 */ d.primaryRole          || NV,
-    /* 013 */ d.tcvTotal ? "$" + d.tcvTotal : NV,
+    /* 013 */ money(d.tcvTotal),
     /* 014 */ d.startDate            || NV,
     /* 015 */ d.endDate              || NV,
-    /* 016 */ d.fteTotal             || NV,
+    /* 016 */ fin(d.fteTotal),
     /* 017 */ fteOnshore,
     /* 018 */ fteOffshore,
     /* 019 */ fteContract,
@@ -277,79 +446,97 @@ function buildReplacements(d) {
     /* 021 */ (d.managerName||NV) + "  |  " + (d.managerEmail||NV),
     /* 022 */ d.overallProgramTitle  || d.programTitle || NV,
     /* 023 */ d.profileProjectName   || d.programTitle || NV,
-    /* 024 */ d.ippfContractIds      || NV,
-    /* 025 */ d.ippfContractIds      || NV,
+    /* 024 */ contractIds,
+    /* 025 */ contractIds,
     /* 026 */ d.startDate            || NV,
     /* 027 */ d.startDate            || NV,
     /* 028 */ d.endDate              || NV,
     /* 029 */ d.endDate              || NV,
     /* 030 */ d.owningServiceLine    || d.serviceLine || NV,
-    /* 031 */ d.isComplex            || "Yes",
-    /* 032 */ d.isComplex            || "Yes",
+    /* 031 */ yesNo(d.isComplex),
+    /* 032 */ yesNo(d.isComplex),
     /* 033 */ d.primaryRole          || NV,
     /* 034 */ d.primaryRole          || NV,
-    /* 035 */ d.tcvTotal ? "$" + d.tcvTotal : NV,
-    /* 036 */ d.tcvManaged ? "$" + d.tcvManaged : NV,
-    /* 037 */ d.fteTotal             || NV,
-    /* 038 */ d.fteTotal             || NV,
+    /* 035 */ money(d.tcvTotal),
+    /* 036 */ money(d.tcvManaged),
+    /* 037 */ fin(d.fteTotal),
+    /* 038 */ fin(d.fteTotal),
     /* 039 */ fteSplit,
     // Org diagram (#40-49)
-    /* 040 */ d.candidateName        || "IBM PM",
+    /* 040 */ orgNarrative,
     /* 041 */ d.clientName           || "Client",
-    /* 042 */ d.managerName          || "Delivery Manager",
-    /* 043 */ "Onshore Team",
-    /* 044 */ "Offshore Team",
-    /* 045 */ "Workstream Lead 1",
-    /* 046 */ "Workstream Lead 2",
-    /* 047 */ "Integration Partner",
-    /* 048 */ "Test/QA Lead",
-    /* 049 */ "Business Analyst",
+    /* 042 */ d.managerName          || NV,
+    /* 043 */ NV,
+    /* 044 */ NV,
+    /* 045 */ NV,
+    /* 046 */ NV,
+    /* 047 */ NV,
+    /* 048 */ NV,
+    /* 049 */ NV,
     // Phase 1 (#50-62)
     /* 050 */ ph1.name        || d.programTitle || "Full Delivery",
-    /* 051 */ ph1.duration    || (d.startDate||NV) + " - " + (d.endDate||NV),
+    /* 051 */ phaseDuration({ ...ph1, fromDate:ph1.fromDate || d.startDate, toDate:ph1.toDate || d.endDate }),
     /* 052 */ ph1.fromDate    || d.startDate    || NV,
     /* 053 */ ph1.toDate      || d.endDate      || NV,
-    /* 054 */ ph1.description || d.scopeAndResponsibilities || NV,
-    /* 055 */ ph1.e2eResponsibility     || "Yes",
-    /* 056 */ ph1.exactResponsibilities || d.scopeAndResponsibilities || NV,
-    /* 057 */ ph1.deliveryModel         || "Hybrid onshore-offshore agile delivery.",
-    /* 058 */ ph1.solution              || na,
-    /* 059 */ ph1.technology            || na,
-    /* 060 */ ph1.commercial            || d.commercialConstruct || "Services contract with milestone deliverables.",
-    /* 061 */ ph1.genAI                 || na,
-    /* 062 */ ph1.aoDetails             || na,
+    /* 054 */ phase1Description,
+    /* 055 */ e2eAnswer,
+    /* 056 */ exactResponsibilityBoundary,
+    /* 057 */ ph1.scopeDescription      || candidateScope,
+    /* 058 */ ph1.deliveryModel         || d.deliveryModel || NV,
+    /* 059 */ ph1.solution              || d.solutionTechnology || NV,
+    /* 060 */ ph1.technology            || d.technology || d.solutionTechnology || NV,
+    /* 061 */ ph1.commercial            || d.commercialConstruct || NV,
+    /* 062 */ ph1.genAI                 || d.genAIExperience || na,
     // Phase 2 (#63-67)
     /* 063 */ ph2.name        || NV,
-    /* 064 */ ph2.duration    || NV,
+    /* 064 */ phaseDuration(ph2),
     /* 065 */ ph2.fromDate    || NV,
     /* 066 */ ph2.toDate      || NV,
     /* 067 */ ph2.description || NV,
     // Phase 3 (#68-72)
     /* 068 */ ph3.name        || NV,
-    /* 069 */ ph3.duration    || NV,
+    /* 069 */ phaseDuration(ph3),
     /* 070 */ ph3.fromDate    || NV,
     /* 071 */ ph3.toDate      || NV,
-    /* 072 */ ph3.description || NV,
-    /* 073 */ "Yes",
-    /* 074 */ d.scopeAndResponsibilities || NV,
-    /* 075 */ d.scopeAndResponsibilities || NV,
+    /* 072 */ phase3Description || NV,
+    /* 073 */ e2eAnswer,
+    /* 074 */ exactResponsibilityBoundary,
+    /* 075 */ scopeNarrative,
     // Service-line specific: AO (#76-78), HCD (#79-83), SAP (#84-99)
-    /* 076 */ na,  /* 077 */ na,  /* 078 */ na,
-    /* 079 */ na,  /* 080 */ na,  /* 081 */ na,  /* 082 */ na,  /* 083 */ na,
-    /* 084 */ na,  /* 085 */ na,  /* 086 */ na,  /* 087 */ na,  /* 088 */ na,
-    /* 089 */ na,  /* 090 */ na,  /* 091 */ na,  /* 092 */ na,
-    /* 093 */ na,  /* 094 */ na,  /* 095 */ na,  /* 096 */ na,
-    /* 097 */ na,  /* 098 */ na,  /* 099 */ na,
+    /* 076 */ applies("AO"),
+    /* 077 */ deliveryType === "AO" ? valueText(d.aoMaintainRunService) || NV : na,
+    /* 078 */ deliveryType === "AO" ? valueText(d.aoManagedServiceTypes) || NV : na,
+    /* 079 */ applies("HCD"),
+    /* 080 */ deliveryType === "HCD" ? valueText(d.hcdLearningPlan) || NV : na,
+    /* 081 */ deliveryType === "HCD" ? valueText(d.hcdDeliveredOfferings) || NV : na,
+    /* 082 */ deliveryType === "HCD" ? valueText(d.hcdEcosystemCollaboration) || NV : na,
+    /* 083 */ deliveryType === "HCD" ? valueText(d.hcdGenAiFoundation) || NV : na,
+    /* 084 */ applies("SAP"),
+    /* 085 */ deliveryType === "SAP" ? valueText(d.sapPhasesOfDelivery) || NV : na,
+    /* 086 */ deliveryType === "SAP" ? valueText(d.sapMethods) || NV : na,
+    /* 087 */ deliveryType === "SAP" ? valueText(d.sapIndustryCertification) || NV : na,
+    /* 088 */ deliveryType === "SAP" ? valueText(d.sapEducation) || NV : na,
+    /* 089 */ deliveryType === "SAP" ? valueText(d.sapGiveBack) || NV : na,
+    /* 090 */ deliveryType === "SAP" ? valueText(d.sapFteManaged) || NV : na,
+    /* 091 */ deliveryType === "SAP" ? valueText(d.sapGenAiProductivitySolutions) || NV : na,
+    /* 092 */ deliveryType === "SAP" ? valueText(d.sapCleanCoreSolution) || NV : na,
+    /* 093 */ deliveryType === "SAP" ? valueText(d.sapMethods) || NV : na,
+    /* 094 */ deliveryType === "SAP" ? valueText(d.sapIndustryCertification) || NV : na,
+    /* 095 */ deliveryType === "SAP" ? valueText(d.sapEducation) || NV : na,
+    /* 096 */ deliveryType === "SAP" ? valueText(d.sapGiveBack) || NV : na,
+    /* 097 */ deliveryType === "SAP" ? valueText(d.sapFteManaged) || NV : na,
+    /* 098 */ deliveryType === "SAP" ? valueText(d.sapGenAiProductivitySolutions) || NV : na,
+    /* 099 */ deliveryType === "SAP" ? valueText(d.sapCleanCoreSolution) || NV : na,
     // Leadership Behaviours (#100-108)
-    /* 100 */ findLB("customer","client","relationship"),
-    /* 101 */ findLB("change","embrac","adapt","agil"),
-    /* 102 */ findLB("negotiat","influenc"),
-    /* 103 */ findLB("communicat","present","stakeholder"),
-    /* 104 */ findLB("problem","solv","analyt","critical"),
-    /* 105 */ findLB("collaborat","team","win"),
-    /* 106 */ findLB("mentor","coach","develop","grow"),
-    /* 107 */ findLB("delegat","empower"),
-    /* 108 */ findLB("leadership","strateg","vision","direct"),
+    /* 100 */ lb.customerRelationships || NV,
+    /* 101 */ lb.embracingChange || NV,
+    /* 102 */ lb.negotiation || NV,
+    /* 103 */ lb.communicationSkills || NV,
+    /* 104 */ lb.problemSolving || NV,
+    /* 105 */ lb.collaboration || NV,
+    /* 106 */ lb.mentoring || NV,
+    /* 107 */ lb.delegation || NV,
+    /* 108 */ lb.leadership || NV,
     // Complexity (#109-124) — pairs of elaboration + actions
     /* 109 */ foak.elaboration || NV,  /* 110 */ foak.actions || NV,
     /* 111 */ csi.elaboration  || NV,  /* 112 */ csi.actions  || NV,
@@ -360,27 +547,27 @@ function buildReplacements(d) {
     /* 121 */ cts.elaboration  || NV,  /* 122 */ cts.actions  || NV,
     /* 123 */ ide.elaboration  || NV,  /* 124 */ ide.actions  || NV,
     // Outcomes (#125-126)
-    /* 125 */ d.projectOutcomes || NV,
-    /* 126 */ d.otherOutcomes   || d.lessonsLearned || NV,
+    /* 125 */ outcomesNarrative,
+    /* 126 */ otherOutcomesNarrative,
     // Financial summary table (#127-132)
-    /* 127 */ finBase,
-    /* 128 */ d.tcvTotal   ? "$" + d.tcvTotal   : NV,
-    /* 129 */ d.tcvManaged ? "$" + d.tcvManaged  : NV,
+    /* 127 */ d.profileProjectName || d.programTitle || NV,
+    /* 128 */ d.overallProgramTitle || d.programTitle || NV,
+    /* 129 */ fin(d.fteTotal),
     /* 130 */ d.startDate  || NV,
     /* 131 */ d.endDate    || NV,
-    /* 132 */ finBase,
+    /* 132 */ d.variancePercent || d.vacPercent || NV,
     // Financial data rows — 4 cols each: Orig Plan | Approved Plan | When Joined | Final Actual
-    /* 133 */ revPlanned,   /* 134 */ revPlanned,   /* 135 */ revActual,    /* 136 */ revActual,
-    /* 137 */ costPlanned,  /* 138 */ costPlanned,  /* 139 */ costActual,   /* 140 */ costActual,
-    /* 141 */ gpPlanned,    /* 142 */ gpPlanned,    /* 143 */ gpActual,     /* 144 */ gpActual,
-    /* 145 */ gpPctPlan,    /* 146 */ gpPctPlan,    /* 147 */ gpPctAct,     /* 148 */ gpPctAct,
+    /* 133 */ revOriginal,   /* 134 */ revApproved,   /* 135 */ revAtJoin,   /* 136 */ revActual,
+    /* 137 */ costOriginal,  /* 138 */ costApproved,  /* 139 */ costAtJoin,  /* 140 */ costActual,
+    /* 141 */ gpOriginal,    /* 142 */ gpApproved,    /* 143 */ gpAtJoin,    /* 144 */ gpActual,
+    /* 145 */ gpPctOriginal, /* 146 */ gpPctApproved, /* 147 */ gpPctAtJoin, /* 148 */ gpPctAct,
     // Variance, commercial, risk, penalties, notes (#149-154)
     /* 149 */ varR,
     /* 150 */ varM,
     /* 151 */ comm,
     /* 152 */ rr,
-    /* 153 */ "No penalty clauses applicable to this engagement.",
-    /* 154 */ "IPPF Top Sheet and project evidence available on request from IBM PM.",
+    /* 153 */ d.penalties || d.contractNotes || NV,
+    /* 154 */ d.ippfEvidenceNotes || d.evidenceNotes || NV,
   ];
 }
 
@@ -399,6 +586,17 @@ function sanitise(str) {
     .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
+function fillEmptyPhaseNameCell(xml, phaseName) {
+  const marker = xml.indexOf(">Phase Name: ");
+  if (marker < 0 || !phaseName) return xml;
+  const firstCellEnd = xml.indexOf("</w:tc>", marker);
+  const secondCell = xml.indexOf("<w:tc", firstCellEnd);
+  const paragraphEnd = xml.indexOf("</w:p>", secondCell);
+  if (firstCellEnd < 0 || secondCell < 0 || paragraphEnd < 0) return xml;
+  const run = `<w:r><w:t>${sanitise(String(phaseName))}</w:t></w:r>`;
+  return xml.slice(0, paragraphEnd) + run + xml.slice(paragraphEnd);
+}
+
 function updateCoreProps(zip, data) {
   const entry = zip.getEntry("docProps/core.xml");
   if (!entry) return;
@@ -413,4 +611,4 @@ function updateCoreProps(zip, data) {
   zip.updateFile("docProps/core.xml", Buffer.from(core, "utf8"));
 }
 
-module.exports = { fillTemplate, buildReplacements };
+module.exports = { fillTemplate, buildReplacements, WORKFLOW_FIELD_TOKEN_MAP };

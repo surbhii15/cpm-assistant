@@ -6,7 +6,7 @@ const path = require("path");
  * @param {Array<{name:string, path:string}>} files
  * @returns {{ extractedText:string, filesSummary:Array }}
  */
-const MAX_FILE_MB = 30;
+const MAX_FILE_MB = Number.parseInt(process.env.CPM_MAX_UPLOAD_MB || "100", 10);
 
 async function processFiles(files) {
   const results = [];
